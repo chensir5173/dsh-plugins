@@ -47,6 +47,16 @@ export const RETIRED_PLUGIN_DIRS = [
   // `hindsight-model` 那一行的 `disabled: true`。
   // 见 docs/knowledge/2026-10-09-retire-hindsight-model.md。
   'dsh-hindsight-model',
+  // 2026-12-16 — superseded by DSH core 0.3.0-rc.2: the official
+  // @deepseek-ai/dsh-mcp-manager / @deepseek-ai/dsh-client-ui-connectors now
+  // own MCP server management (Connectors tab on the Plugins page). Unlike the
+  // two reference retirements above, this capability is REMOVED from the repo:
+  // the sub-plugins/dsh-mcp-manager directory is deleted. The tombstone stays
+  // so ensureRetiredSwept still derives row id 'mcp-manager' and removes the
+  // old activation row, package.json dependency key and node_modules link from
+  // profiles that installed the plugin earlier. It never touches official
+  // mcp-* / mcp-server-* rows or @deepseek-ai/dsh-mcp-manager packages.
+  'dsh-mcp-manager',
 ]
 /**
  * Profile workspace file. Older manager versions kept a repo glob in
@@ -698,7 +708,7 @@ export function removeManaged(rows, id) {
 
 /**
  * 功能作用：retired 插件的激活行 id 清单（由 RETIRED_PLUGIN_DIRS 派生，与目录清单永不失同步）。
- * 返回值：string[] -- 例 ['open-session-workdir', 'hindsight-model']
+ * 返回值：string[] -- 例 ['open-session-workdir', 'hindsight-model', 'mcp-manager']
  * 调用样例：retiredRowIds().includes('hindsight-model') === true
  */
 export function retiredRowIds() {

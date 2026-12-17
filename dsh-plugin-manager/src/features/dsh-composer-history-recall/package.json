@@ -1,0 +1,38 @@
+{
+  "name": "dsh-composer-history-recall",
+  "version": "0.1.1",
+  "description": "Recall the current session's previously-sent user messages into the composer with the arrow keys (terminal-style history), gated to the first/last line so multi-line caret movement and the slash/mention menus are never hijacked. Client-only plugin: it reuses the core conversation.input.overlay slot and inputActions.setDraft, and ships no host endpoint, no model tool and no new attack surface.",
+  "type": "module",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "cordis",
+    "composer",
+    "history",
+    "keyboard"
+  ],
+  "files": [
+    "src/",
+    "README.md",
+    "ACCEPTANCE.md"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.2.0-rc.1 || ^0.3.0-rc.2"
+  },
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web"
+    }
+  }
+}

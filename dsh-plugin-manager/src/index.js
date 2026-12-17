@@ -76,6 +76,16 @@ import {
   pluginRootsOf,
 } from './host-core.js'
 
+import {
+  initBuiltinFeatures,
+  disposeBuiltinFeatures,
+  featureSnapshot,
+  setFeatureEnabled,
+  setFeaturesEnabled,
+  getFeatureSettingsEnvelope,
+  mutateFeatureSettings,
+} from './builtin-features.js'
+
 const name = 'dsh-plugin-manager'
 const inject = []
 
@@ -248,6 +258,12 @@ function entryConfigSchema() {
   const schema = (input) => normalizeEntryConfig(input)
   schema.meta = { volatile: true }
   schema.type = 'object'
+  // 0.3.0 dsh-client-modules walks the live schema: topFields() reads `dict`
+  // from every object node. Without it composition throws
+  // 'object schema has no dict' and the whole web app fails to start. The
+  // field is intentionally NOT marked volatile: the panel reads autoRelink
+  // from /status, so no browser-synced config projection is needed.
+  schema.dict = { [AUTO_RELINK_FIELD]: { type: 'boolean', meta: { default: DEFAULT_AUTO_RELINK } } }
   schema.toJSON = () => JSON.parse(JSON.stringify(CONFIG_SCHEMA_JSON))
   schema['~standard'] = {
     version: 1,
@@ -1076,6 +1092,18 @@ function registerHttp(ctx, host, config) {
       const method = String(req.method || 'GET').toUpperCase()
       const url = (req.url || '').split('?')[0]
 
+      if (url === `${HTTP_PREFIX}/features` && method === 'GET') {
+        sendJson(res, 200, featureSnapshot())
+        return
+      }
+
+      if (url === `${HTTP_PREFIX}/feature-settings` && method === 'GET') {
+        let id = ''
+        try { id = new URL(req.url || '/', 'http://localhost').searchParams.get('id') || '' } catch {}
+        sendJson(res, 200, getFeatureSettingsEnvelope(id))
+        return
+      }
+
       if (url === `${HTTP_PREFIX}/status` && method === 'GET') {
         const c = resolveContext(__cfg, ctx && ctx.baseUrl)
         sendJson(res, 200, {
@@ -1109,11 +1137,35 @@ function registerHttp(ctx, host, config) {
         return
       }
 
-      if ((url === `${HTTP_PREFIX}/set-enabled` || url === `${HTTP_PREFIX}/remove` || url === `${HTTP_PREFIX}/migrate` || url === `${HTTP_PREFIX}/set-all-enabled` || url === `${HTTP_PREFIX}/remove-all` || url === `${HTTP_PREFIX}/relink` || url === `${HTTP_PREFIX}/repair`) && method === 'POST') {
+      if ((url === `${HTTP_PREFIX}/set-enabled` || url === `${HTTP_PREFIX}/set-feature-enabled` || url === `${HTTP_PREFIX}/set-features-enabled` || url === `${HTTP_PREFIX}/feature-settings` || url === `${HTTP_PREFIX}/remove` || url === `${HTTP_PREFIX}/migrate` || url === `${HTTP_PREFIX}/set-all-enabled` || url === `${HTTP_PREFIX}/remove-all` || url === `${HTTP_PREFIX}/relink` || url === `${HTTP_PREFIX}/repair`) && method === 'POST') {
         let args = {}
         const body = await readBody(req)
         if (body) {
           try { args = JSON.parse(body) } catch { sendJson(res, 400, { ok: false, error: 'bad json body' }); return }
+        }
+        if (url === `${HTTP_PREFIX}/set-features-enabled`) {
+          const ids = Array.isArray(args.ids) ? args.ids : []
+          try {
+            const snap = await setFeaturesEnabled(ids, args.enabled === true)
+            sendJson(res, 200, snap)
+          } catch (e) { sendJson(res, 500, { ok: false, error: (e && e.message) || String(e) }) }
+          return
+        }
+        if (url === `${HTTP_PREFIX}/set-feature-enabled`) {
+          const id = String(args.id || '')
+          try {
+            const snap = await setFeatureEnabled(id, args.enabled === true)
+            sendJson(res, 200, snap)
+          } catch (e) { sendJson(res, e && e.code === 'unknown-feature' ? 404 : 500, { ok: false, error: (e && e.message) || String(e) }) }
+          return
+        }
+        if (url === `${HTTP_PREFIX}/feature-settings`) {
+          const id = String(args.id || '')
+          try {
+            const out = await mutateFeatureSettings(id, String(args.action || ''), args.patch !== undefined ? args.patch : args.value)
+            sendJson(res, out.ok ? 200 : 404, out)
+          } catch (e) { sendJson(res, 500, { ok: false, error: (e && e.message) || String(e) }) }
+          return
         }
         // 全部开启 / 全部关闭 —— 一次安装 + 一次写入（design.md D3/D4/D5）。
         if (url === `${HTTP_PREFIX}/set-all-enabled`) {
@@ -1681,6 +1733,17 @@ function applyHost(ctx, config = {}) {
     HOST_DIAG.workspace = { file: c0.workspaceFile, error: (e && e.message) || String(e) }
   }
   writeHostDiag(ctx, config, c0)
+  // Built-in features: ONE bundle, internal child plugins. State lives in
+  // <profile>/.plugin-manager/features.json; old manager-owned rows/devDeps are
+  // migrated into it and removed from the profile on first start.
+  try {
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => () => { try { disposeBuiltinFeatures().catch(() => {}) } catch {} }, 'dsh-plugin-manager: builtin features')
+    }
+    initBuiltinFeatures(ctx, c0, config).then((report) => {
+      HOST_DIAG.builtinFeatures = { migration: report.migration, mounted: report.mounted, failed: report.failed, rows: report.rows || [], keys: report.keys || [] }
+    }).catch((e) => { HOST_DIAG.builtinFeatures = { error: (e && e.message) || String(e) } })
+  } catch (e) { HOST_DIAG.builtinFeatures = { error: (e && e.message) || String(e) } }
 }
 
 /** Test-only: flip the automatic-relink switch without a settings service. */

@@ -39,3 +39,7 @@ GEMINI.md
 
 # Windows 保留名误建的文件（MSYS bash 里 `> nul` 会真的建出 nul）
 nul
+
+# --- AI 任务工作区（计划、测试临时目录、备份）由用户级规则要求默认忽略 ---
+0-AI-WorkSpace/
+0-User-WorkSpace/

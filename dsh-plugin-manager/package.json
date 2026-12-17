@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-manager",
-  "version": "0.3.29",
-  "description": "Local plugin manager for this dsh-plugins monorepo: install this ONE bundle in the web profile and the new Settings > 本地插件 panel manages every dsh-* sibling plugin under the repo root (activate / disable / remove / one-click migration from the legacy per-plugin layout). Host half scans the repo, keeps the activation list as stable-id rows in the profile's cordis.patch.yml (applied live by DSH's patch HMR), auto-installs missing devDependencies via pnpm, and serves /__dsh-plugin-manager/* HTTP endpoints; browser half registers the 'local-plugins' settings section.",
+  "version": "0.4.2",
+  "description": "Local plugin manager + built-in feature toolkit for DSH 0.3.0-rc.2+: ONE bundle, ONE loader row, internal switchable features (history recall, provider label, esc-rewind, model sort, notify hub, time buckets, title regenerate, sidebar footer, terminal font, agent presets). Uninstalling the manager removes every built-in feature with it.",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -16,10 +16,12 @@
     "src/",
     "cordis.patch.yml",
     "README.md",
-    "ACCEPTANCE.md"
+    "ACCEPTANCE.md",
+    "tools/"
   ],
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": "^0.2.0-rc.1 || ^0.3.0-rc.2"
   },
   "main": "src/index.js",
   "exports": {
@@ -34,5 +36,8 @@
     "client": {
       "platform": "web"
     }
+  },
+  "scripts": {
+    "build:client": "node tools/build-builtin-client.mjs"
   }
 }

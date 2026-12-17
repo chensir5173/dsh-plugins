@@ -1,0 +1,44 @@
+{
+  "name": "dsh-notify-hub",
+  "version": "0.3.1",
+  "description": "Notification hub for DeepSeek Harness: when the model stops (turn finished, tool approval pending, or a question awaiting an answer), run a local script or send an email through your own SMTP account (authorization code), so the notification reaches you wherever you are.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "cordis",
+    "notification",
+    "notify",
+    "idle",
+    "hook",
+    "email",
+    "smtp",
+    "script",
+    "approval"
+  ],
+  "files": [
+    "src/",
+    "examples/",
+    "README.md",
+    "ACCEPTANCE.md"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.2.0-rc.1 || ^0.3.0-rc.2"
+  },
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./src/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "test": "node test/host-core.test.mjs && node test/smtp.test.mjs && node test/bundle.test.mjs"
+  }
+}
