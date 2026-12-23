@@ -70,7 +70,7 @@ const exports = factory(() => { throw new Error('unexpected require()') })
 const hooks = globalThis.window.__sessionTimeBucketTest
 assert.ok(hooks, 'window.__DSH_TEST__ hook object missing')
 
-const { bucketKeyOf, bucketTimeOf, collectRows, rowTitle, wsPrefixText, sortRowsByRecency, matchRowTitles, planBuckets, deriveBuckets, relativeLabel, readDomRows, workspaceTitleBySession, isFlatUpdatedView, __t, enDict } = hooks
+const { bucketKeyOf, bucketTimeOf, collectRows, rowTitle, wsPrefixText, sortRowsByRecency, matchRowTitles, planBuckets, deriveBuckets, relativeLabel, readDomRows, planTreeOrder, workspaceTitleBySession, isFlatUpdatedView, __t, enDict } = hooks
 const DAY = 86400000
 // Fixed local "now": 2026-09-06 12:00 (Sep 6 is a Sunday; weekday is irrelevant).
 const nowMs = new Date(2026, 8, 6, 12, 0, 0).getTime()
@@ -435,6 +435,32 @@ test('readDomRows finds rows nested under React wrapper spans (live DOM shape)',
   assert.equal(rows[1].el, rowB)
   assert.equal(rows[1].hasSlot, false)
   assert.equal(rows[1].titleText, '看readme')
+})
+
+test('planTreeOrder ignores foreign children (regression: infinite re-append loop)', () => {
+  const header = { id: 'header' }
+  const rowA = { id: 'a' }
+  const rowB = { id: 'b' }
+  const sentinel = { id: 'foreign' }
+  const seq = [header, rowA, rowB]
+
+  // A foreign trailing child (live DSH flat tree carries an empty DIV tail)
+  // must not look like a reorder, or reconcile re-appends rows on every pass.
+  const clean = planTreeOrder([header, rowA, rowB, sentinel], seq)
+  assert.equal(clean.orderChanged, false)
+  assert.deepEqual(clean.foreign, [sentinel])
+
+  // Foreign child in the middle is still fine as long as our nodes stay in order.
+  const middle = planTreeOrder([header, sentinel, rowA, rowB], seq)
+  assert.equal(middle.orderChanged, false)
+
+  // Real reorder / missing node still triggers a rebuild.
+  const swapped = planTreeOrder([header, rowB, rowA, sentinel], seq)
+  assert.equal(swapped.orderChanged, true)
+  assert.deepEqual(swapped.foreign, [sentinel])
+  const missing = planTreeOrder([header, rowA], seq)
+  assert.equal(missing.orderChanged, true)
+  assert.deepEqual(missing.foreign, [])
 })
 
 let failed = 0

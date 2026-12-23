@@ -10432,6 +10432,23 @@ window.__ModuleLoader__.load({
     }
 
     // --- reconciliation -------------------------------------------------------
+    /**
+     * Decide whether our managed nodes (seq) already appear in order among the
+     * tree's children. Foreign children (features owned by core/other plugins)
+     * are ignored and returned so a rebuild can keep them after our rows.
+     */
+    function planTreeOrder(children, seq) {
+      const seqSet = new Set(seq)
+      const foreign = []
+      let j = 0
+      const list = children || []
+      for (let i = 0; i < list.length; i++) {
+        const child = list[i]
+        if (j < seq.length && child === seq[j]) { j += 1; continue }
+        if (!seqSet.has(child)) foreign.push(child)
+      }
+      return { orderChanged: j !== seq.length, foreign }
+    }
     function reconcile() {
       if (!__mode || !__servicesOk) return
       // The watcher gates on the view store too, but reconcile also runs
@@ -10546,15 +10563,16 @@ window.__ModuleLoader__.load({
         }
         collectStale()
         if (!__dragging) {
-          let orderChanged = false
-          try { orderChanged = tree.children.length !== seq.length } catch { /* */ }
-          if (!orderChanged) {
-            for (let i = 0; i < seq.length; i++) {
-              if (tree.children[i] !== seq[i]) { orderChanged = true; break }
-            }
-          }
-          if (orderChanged) {
+          // The tree may carry foreign children (core/other-plugin tails, drag
+          // sentinels). Only our nodes have to appear in `seq` order; requiring
+          // an exact child list made an extra foreign node look like a change on
+          // every pass, re-appending all rows forever (mutation loop / UI hang).
+          let plan = { orderChanged: true, foreign: [] }
+          try { plan = planTreeOrder(tree.children, seq) } catch { /* rebuild below */ }
+          if (plan.orderChanged) {
             for (const node of seq) { try { tree.appendChild(node) } catch { /* */ } }
+            // Keep foreign nodes after our rows, in their previous relative order.
+            for (const node of plan.foreign) { try { tree.appendChild(node) } catch { /* */ } }
           }
         }
       } else {
@@ -10690,7 +10708,7 @@ window.__ModuleLoader__.load({
       window.__sessionTimeBucketTest = {
         bucketKeyOf, bucketTimeOf, startOfLocalDay, workspaceTitleBySession, collectRows,
         sortRowsByRecency, rowTitle, wsPrefixText, matchRowTitles, planBuckets,
-        deriveBuckets, relativeLabel, readDomRows, findFlatTree,
+        deriveBuckets, relativeLabel, readDomRows, findFlatTree, planTreeOrder,
         readCoreView, isFlatUpdatedView, loadFoldedPreference, readLegacyFolded, STORE_KEY, CORE_VIEW_KEY,
         BUCKET_ORDER, __t, zhDict, enDict,
         setBucketFolded,
