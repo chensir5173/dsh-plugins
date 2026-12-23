@@ -3,12 +3,17 @@
 // Every former sub-plugin now lives under ./features/<dir>/src and is mounted as
 // an internal child plugin of the manager. There is ONE bundle, ONE loader row,
 // ONE profile dependency: uninstalling the manager removes all feature code with
-// it. Feature switches are manager state (<profile>/.plugin-manager/features.json),
-// not profile cordis.patch.yml rows or devDependencies.
+// it.
+//
+// A04: switches live in features.json v2 (version metadata + switches only);
+// per-feature configuration lives in .plugin-manager/config/<id>.json and is
+// read/written exclusively through config-store. Legacy v1 state and managed
+// cordis.patch.yml rows are migrated once by config-migration.js.
 import fs from 'node:fs'
 import path from 'node:path'
-import { createRequire } from 'node:module'
-import { makeYamlEngine, readPatchRows, writePatchRows, removeManaged } from './host-core.js'
+import { createConfigStore } from './config-store.js'
+import { atomicWriteFile, migrateLegacyFeatureState } from './config-migration.js'
+import { deepEqual, isPlainObject } from './config-schema.js'
 
 export const FEATURE_DEFS = [
   { id: 'agent-preset-manager', dir: 'dsh-agent-preset-manager', label: 'Agent 预设', description: '把本地目录里的 agent preset 在运行期声明进宿主注册表，可开关 / 新增 / 编辑 / 删除。' },
@@ -21,9 +26,11 @@ export const FEATURE_DEFS = [
   { id: 'session-title-regenerate', dir: 'dsh-session-title-regenerate', label: '标题重生成', description: '用当前模型摘要会话并重新生成标题。' },
   { id: 'sidebar-footer-stack', dir: 'dsh-sidebar-footer-stack', label: '侧栏底栏竖排', description: '把侧栏左下角的多个插件入口改为竖向堆叠。' },
   { id: 'terminal-font', dir: 'dsh-terminal-font', label: '终端字体', description: '给侧边栏终端字体栈接入本机已安装的 Nerd Font。' },
+  { id: 'ai-quota-guard', dir: 'dsh-ai-quota-guard', label: '月度额度守护', description: '月度 AI 额度预算提醒：读取本机授权的额度来源并在阈值/异常时提醒，仅提醒、不拦截请求、不改模型。默认关闭。', liveSettingFields: Object.freeze(['sessionPanelMode']) },
 ]
 
-const STATE_VERSION = 1
+const STATE_VERSION = 2
+const MOUNT_TIMEOUT_MS = 15000
 const state = {
   ctx: null,
   profileDir: null,
@@ -31,6 +38,9 @@ const state = {
   manifestFile: null,
   stateFile: null,
   diagFile: null,
+  store: null,
+  sensitive: {},
+  migrationError: null,
   enabled: {},
   configs: {},
   fibers: new Map(),
@@ -44,147 +54,85 @@ const moduleCache = new Map()
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const msg = (e) => (e && e.message) ? e.message : String(e)
 
-function readJsonSafe(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return fallback }
-}
-function backupProfileFile(file, tag) {
-  if (!fs.existsSync(file)) return null
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-  const dst = file + '.bak-' + stamp + '-' + tag
-  try { fs.copyFileSync(file, dst); return dst } catch { return null }
-}
-function profileYaml(profileDir) {
-  try {
-    const req = createRequire(path.join(profileDir, 'package.json'))
-    const api = req('js-yaml')
-    return makeYamlEngine(api.default || api)
-  } catch { return null }
+function codedError(code, message, extra = {}) {
+  const error = new Error(message)
+  error.code = code
+  for (const [k, v] of Object.entries(extra)) error[k] = v
+  return error
 }
 
-/** Read legacy manager-owned rows: infer enabled flags + pull per-feature config. */
-function readLegacyRows() {
-  const found = new Map()
-  if (!state.patchFile || !fs.existsSync(state.patchFile)) return found
-  const engine = profileYaml(state.profileDir)
-  if (!engine) return found
-  let rows = []
-  try { rows = readPatchRows(engine, state.patchFile) || [] } catch { return found }
-  const touch = (id) => { if (!found.has(id)) found.set(id, { present: true, enabled: false, config: {} }); return found.get(id) }
-  for (const row of rows) {
-    if (!row || typeof row !== 'object') continue
-    if (Array.isArray(row.insert)) {
-      for (const item of row.insert) {
-        if (!item || typeof item !== 'object' || !defs.has(item.id)) continue
-        const rec = touch(item.id)
-        rec.present = true
-        rec.enabled = item.disabled !== true
-        if (item.config && typeof item.config === 'object' && !Array.isArray(item.config)) rec.config = { ...rec.config, ...item.config }
-      }
+function safeError(e, fallbackCode = 'settings-failed') {
+  const out = {}
+  const code = e && typeof e.code === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(e.code) ? e.code : fallbackCode
+  out.code = code
+  out.message = e && typeof e.message === 'string' ? e.message : 'feature settings operation failed'
+  if (e && typeof e.currentRevision === 'string') out.currentRevision = e.currentRevision
+  if (e && typeof e.field === 'string') out.field = e.field
+  if (e && e.refreshRequired === true) out.refreshRequired = true
+  if (e && e.revision !== undefined) out.revision = e.revision
+  if (e && e.rollbackFailed === true) out.rollbackFailed = true
+  return out
+}
+
+function migrationBlockedError() {
+  return { code: 'migration-blocked', message: 'configuration migration is blocked; legacy files were left unchanged' }
+}
+
+// ---------------------------------------------------------------------------
+// Sensitive handlers (notify-hub ships its own factory; tests may inject)
+// ---------------------------------------------------------------------------
+
+async function resolveSensitiveHandlers(config) {
+  const map = {}
+  try {
+    const url = new URL('./features/dsh-notify-hub/src/sensitive.js', import.meta.url).href
+    const mod = await import(url)
+    if (mod && typeof mod.createNotifySensitiveHandler === 'function') {
+      const handler = mod.createNotifySensitiveHandler()
+      if (handler && typeof handler.isReference === 'function') map['notify-hub'] = handler
     }
-    if (typeof row.id === 'string' && defs.has(row.id) && !Array.isArray(row.insert)) {
-      const rec = touch(row.id)
-      if (typeof row.disabled === 'boolean') rec.enabled = !row.disabled
-      if (row.config && typeof row.config === 'object' && !Array.isArray(row.config)) rec.config = { ...rec.config, ...row.config }
+  } catch {
+    // Missing/unusable factory = capability absent; migration that needs it blocks.
+  }
+  if (config && isPlainObject(config.sensitive)) {
+    for (const [id, handler] of Object.entries(config.sensitive)) {
+      if (defs.has(id) && handler && typeof handler === 'object') map[id] = handler
     }
   }
-  return found
+  return map
 }
 
-function stripLegacyProfileResidue() {
-  const legacy = readLegacyRows()
-  if (legacy.size === 0) return { rows: [], keys: [], migration: 'none' }
-  const removedRows = []
-  const removedKeys = []
-  // 1) cordis.patch.yml: remove every manager-owned feature row/override.
-  try {
-    const engine = profileYaml(state.profileDir)
-    if (engine && fs.existsSync(state.patchFile)) {
-      let rows = readPatchRows(engine, state.patchFile) || []
-      let changed = false
-      for (const def of FEATURE_DEFS) {
-        let hit = false
-        try { hit = rows.some((r) => JSON.stringify(r).includes('"' + def.id + '"')) } catch {}
-        if (!hit) continue
-        const before = rows
-        rows = removeManaged(rows, def.id)
-        if (JSON.stringify(rows) !== JSON.stringify(before)) { changed = true; removedRows.push(def.id) }
-      }
-      if (changed) {
-        backupProfileFile(state.patchFile, 'legacy-rows')
-        writePatchRows(engine, state.patchFile, rows)
-      }
-    }
-  } catch (e) { state.lastError = 'legacy rows: ' + msg(e) }
-  // 2) package.json: remove old devDependencies/dependencies keys for built-in features.
-  try {
-    if (state.manifestFile && fs.existsSync(state.manifestFile)) {
-      const json = readJsonSafe(state.manifestFile, null)
-      if (json && typeof json === 'object') {
-        let changed = false
-        for (const sec of ['dependencies', 'devDependencies']) {
-          if (!json[sec] || typeof json[sec] !== 'object') continue
-          for (const def of FEATURE_DEFS) {
-            if (Object.prototype.hasOwnProperty.call(json[sec], def.dir)) {
-              delete json[sec][def.dir]
-              removedKeys.push(def.dir)
-              changed = true
-            }
-          }
-        }
-        if (changed) {
-          backupProfileFile(state.manifestFile, 'legacy-deps')
-          fs.writeFileSync(state.manifestFile, JSON.stringify(json, null, 2) + '\n')
-        }
-      }
-    }
-  } catch (e) { state.lastError = 'legacy keys: ' + msg(e) }
-  // 3) node_modules: remove only symlinks/junctions for the old package names.
-  try {
-    const nm = path.join(state.profileDir, 'node_modules')
-    for (const def of FEATURE_DEFS) {
-      const link = path.join(nm, def.dir)
-      try {
-        const st = fs.lstatSync(link)
-        if (st.isSymbolicLink()) fs.unlinkSync(link)
-      } catch { /* absent or real directory: leave it */ }
-    }
-  } catch {}
-  return { rows: removedRows, keys: removedKeys, migration: 'legacy-imported' }
-}
+// ---------------------------------------------------------------------------
+// State persistence (v2)
+// ---------------------------------------------------------------------------
 
-function loadState() {
-  const disk = readJsonSafe(state.stateFile, null)
-  const legacy = readLegacyRows()
-  if (disk && typeof disk === 'object' && disk.features && typeof disk.features === 'object') {
-    for (const def of FEATURE_DEFS) {
-      const rec = disk.features[def.id]
-      state.enabled[def.id] = !!(rec && rec.enabled === true)
-      state.configs[def.id] = (rec && rec.config && typeof rec.config === 'object' && !Array.isArray(rec.config)) ? rec.config : {}
-    }
-    state.loaded = true
-    return { migration: 'state-file', legacyRows: [] }
+function persistState() {
+  const switches = {}
+  for (const def of FEATURE_DEFS) switches[def.id] = state.enabled[def.id] === true
+  const text = JSON.stringify({ version: STATE_VERSION, updatedAt: new Date().toISOString(), switches }, null, 2) + '\n'
+  try {
+    let st = null
+    try { st = fs.lstatSync(state.stateFile) } catch (error) { if (!error || error.code !== 'ENOENT') throw error }
+    if (st && (st.isSymbolicLink() || !st.isFile())) throw new Error('state path is not a regular file')
+    fs.mkdirSync(path.dirname(state.stateFile), { recursive: true })
+    atomicWriteFile(state.stateFile, text, fs)
+    if (fs.readFileSync(state.stateFile, 'utf8') !== text) throw new Error('state read-back mismatch')
+  } catch (error) {
+    state.lastError = 'save state: ' + msg(error)
+    throw codedError('state-save-failed', 'failed to save feature switches')
   }
-  for (const def of FEATURE_DEFS) {
-    const rec = legacy.get(def.id)
-    state.enabled[def.id] = !!(rec && rec.enabled)
-    state.configs[def.id] = rec ? rec.config : {}
-  }
-  state.loaded = true
-  const info = legacy.size > 0 ? stripLegacyProfileResidue() : { rows: [], keys: [], migration: 'fresh' }
-  saveState()
-  return info
 }
 
-function saveState() {
-  const features = {}
-  for (const def of FEATURE_DEFS) features[def.id] = { enabled: state.enabled[def.id] === true, config: state.configs[def.id] || {} }
-  const doc = { version: STATE_VERSION, updatedAt: new Date().toISOString(), features }
+function writeDiag(report) {
   try {
     fs.mkdirSync(path.dirname(state.stateFile), { recursive: true })
-    fs.writeFileSync(state.stateFile, JSON.stringify(doc, null, 2) + '\n')
-    return true
-  } catch (e) { state.lastError = 'save state: ' + msg(e); return false }
+    fs.writeFileSync(state.diagFile, JSON.stringify({ at: new Date().toISOString(), ...report }, null, 2) + '\n')
+  } catch { /* diagnostics are best-effort */ }
 }
+
+// ---------------------------------------------------------------------------
+// Mount / unmount
+// ---------------------------------------------------------------------------
 
 async function loadFeatureModule(def) {
   if (moduleCache.has(def.id)) return moduleCache.get(def.id)
@@ -205,26 +153,130 @@ function normalizeConfig(mod, raw) {
   return cfg
 }
 
+// Cordis 4.2.1 validates a plugin apply() return value as a lifecycle effect.
+// Older feature applies sometimes returned an ordinary operation/diagnostic
+// object (for example the quota guard or the preset manager's describe API).
+// Keep a real disposer and adapt ordinary objects into a callable effect while
+// retaining their properties (so diagnostics-only returns such as describe()
+// remain observable by existing callers). Primitive results are ignored.
+// Promise results are normalized after resolution so async apply failures still
+// reach Cordis.
+function normalizeFeatureEffect(result) {
+  if (result === null || result === undefined || typeof result === 'function') return result
+  if (typeof result.then === 'function') return Promise.resolve(result).then(normalizeFeatureEffect)
+  if (typeof result === 'object') {
+    const cleanup = typeof result.dispose === 'function' ? () => result.dispose() : () => {}
+    return Object.assign(cleanup, result)
+  }
+  return undefined
+}
+
+/**
+ * Wrap a feature module so its apply() receives a third host-context argument:
+ * { store, profileDir, featureId, ctx, network? }. The feature config (second
+ * argument) is never mixed with host dependencies. The return value is adapted
+ * to Cordis's effect contract so legacy operation results cannot fail a mount.
+ */
+export function wrapFeatureModule(mod, hostContext) {
+  if (!mod || typeof mod.apply !== 'function') return mod
+  const originalApply = mod.apply
+  return {
+    ...mod,
+    apply(...args) {
+      const [innerCtx, featureConfig, ...rest] = args
+      return normalizeFeatureEffect(originalApply.call(this, innerCtx, featureConfig, hostContext, ...rest))
+    },
+  }
+}
+
+async function disposeFiber(id, fiber) {
+  try {
+    if (fiber && typeof fiber.dispose === 'function') await fiber.dispose()
+  } catch (e) {
+    state.errors[id] = 'dispose: ' + msg(e)
+  }
+}
+
+/**
+ * Optional controlled-network provider for the quota feature.
+ *
+ * The installed DSH host exposes no official trusted-network service. An
+ * operator-controlled provider plugin may expose a Cordis service named
+ * "quotaNetwork" with the documented contract:
+ *   { trustedNetwork(): boolean, fetchImpl?(url, init),
+ *     transport?: { get(request) }, onTrustedChange?(listener) }
+ * Only a structurally valid service is forwarded as host.network. A missing
+ * or malformed service is never replaced by globalThis.fetch, environment
+ * variables, private-address inference or a static "trusted" flag — the guard
+ * then starts safely sleeping.
+ */
+function controlledQuotaNetwork(ctx) {
+  if (!ctx || typeof ctx.get !== 'function') return null
+  let net = null
+  try { net = ctx.get('quotaNetwork') } catch { return null }
+  if (net === null || typeof net !== 'object' || Array.isArray(net)) return null
+  if (typeof net.trustedNetwork !== 'function') return null
+  const hasFetch = typeof net.fetchImpl === 'function'
+  const hasTransport = net.transport !== null && typeof net.transport === 'object' && typeof net.transport.get === 'function'
+  if (!hasFetch && !hasTransport) return null
+  if (net.onTrustedChange !== undefined && typeof net.onTrustedChange !== 'function') return null
+  return net
+}
+
 async function mountOne(id) {
   const def = defs.get(id)
-  if (!def || state.fibers.has(id)) return
-  if (!state.ctx || typeof state.ctx.plugin !== 'function') throw new Error('cordis ctx.plugin is unavailable')
-  const mod = await loadFeatureModule(def)
-  const cfg = normalizeConfig(mod, state.configs[id])
-  const plugin = { ...mod, name: def.dir }
-  const fiber = state.ctx.plugin(plugin, cfg)
-  state.fibers.set(id, fiber)
-  try {
-    await Promise.race([Promise.resolve(fiber).then(() => 'ready'), sleep(15000).then(() => 'timeout')])
-  } catch (e) {
-    state.errors[id] = msg(e)
-    state.fibers.delete(id)
-    try { await fiber.dispose() } catch {}
-    return
+  if (!def) return false
+  if (state.fibers.has(id)) {
+    delete state.errors[id]
+    return true
   }
-  if (typeof fiber.state === 'number' && fiber.state >= 4) {
-    const err = state.ctx && state.ctx.logger ? 'feature fiber did not stay active' : 'feature fiber inactive'
-    state.errors[id] = err
+  if (!state.ctx || typeof state.ctx.plugin !== 'function') {
+    state.errors[id] = 'mount: cordis ctx.plugin is unavailable'
+    return false
+  }
+  let fiber = null
+  try {
+    const mod = await loadFeatureModule(def)
+    let stored = {}
+    if (state.store && typeof state.store.read === 'function') {
+      stored = state.store.read(id).stored || {}
+    }
+    const cfg = normalizeConfig(mod, stored)
+    const hostContext = { store: state.store, profileDir: state.profileDir, featureId: id, ctx: state.ctx }
+    if (id === 'ai-quota-guard') {
+      const network = controlledQuotaNetwork(state.ctx)
+      if (network) hostContext.network = network
+    }
+    const wrapped = wrapFeatureModule(mod, hostContext)
+    const plugin = { ...wrapped, name: def.dir }
+    fiber = state.ctx.plugin(plugin, cfg)
+    state.fibers.set(id, fiber)
+    const outcome = await Promise.race([
+      Promise.resolve(fiber).then(() => 'ready', (error) => ({ rejected: error })),
+      sleep(MOUNT_TIMEOUT_MS).then(() => 'timeout'),
+    ])
+    if (outcome === 'timeout') {
+      state.errors[id] = 'mount timed out'
+      state.fibers.delete(id)
+      await disposeFiber(id, fiber)
+      return false
+    }
+    if (outcome && typeof outcome === 'object' && 'rejected' in outcome) {
+      throw outcome.rejected instanceof Error ? outcome.rejected : new Error(String(outcome.rejected))
+    }
+    if (fiber && typeof fiber.state === 'number' && fiber.state >= 4) {
+      state.errors[id] = 'feature fiber did not stay active'
+      state.fibers.delete(id)
+      await disposeFiber(id, fiber)
+      return false
+    }
+    delete state.errors[id]
+    return true
+  } catch (e) {
+    state.errors[id] = 'mount: ' + msg(e)
+    if (state.fibers.get(id) === fiber) state.fibers.delete(id)
+    if (fiber) await disposeFiber(id, fiber)
+    return false
   }
 }
 
@@ -232,13 +284,29 @@ async function unmountOne(id) {
   const fiber = state.fibers.get(id)
   if (!fiber) return
   state.fibers.delete(id)
-  try { await fiber.dispose() } catch (e) { state.errors[id] = 'dispose: ' + msg(e) }
+  try {
+    if (typeof fiber.dispose === 'function') await fiber.dispose()
+  } catch (e) {
+    state.errors[id] = 'dispose: ' + msg(e)
+  }
 }
 
+// Serializes lifecycle mutations. The queue keeps running after a failure, but
+// the returned promise rejects so callers never mistake a failure for success.
 function enqueue(task) {
-  state.queue = state.queue.then(task, task).catch((e) => { state.lastError = msg(e) })
-  return state.queue
+  const run = state.queue.then(task, task)
+  state.queue = run.catch(() => {})
+  return run
 }
+
+function requireNotBlocked() {
+  if (state.migrationError) throw codedError('migration-blocked', migrationBlockedError().message)
+  if (!state.store) throw codedError('store-unavailable', 'configuration store is unavailable')
+}
+
+// ---------------------------------------------------------------------------
+// Public API: snapshot + switches
+// ---------------------------------------------------------------------------
 
 export function featureSnapshot() {
   return {
@@ -254,103 +322,368 @@ export function featureSnapshot() {
         active: state.fibers.has(def.id),
         error: state.errors[def.id] || null,
       })),
+      migrationError: state.migrationError || null,
     },
   }
 }
 
 export async function initBuiltinFeatures(ctx, c, config = {}) {
-  state.ctx = ctx
-  state.profileDir = c.profileDir
-  state.patchFile = c.patchFile
-  state.manifestFile = c.manifestFile
-  state.stateFile = path.join(c.profileDir, '.plugin-manager', 'features.json')
-  state.enabled = {}; state.configs = {}; state.fibers = new Map(); state.errors = {}; state.lastError = null
-  const info = loadState()
-  const report = { ...info, mounted: [], failed: {} }
+  state.ctx = ctx || null
+  state.profileDir = c && c.profileDir
+  state.patchFile = c && c.patchFile
+  state.manifestFile = c && c.manifestFile
+  state.stateFile = path.join(state.profileDir, '.plugin-manager', 'features.json')
+  state.diagFile = path.join(state.profileDir, '.plugin-manager', 'features-diag.json')
+  state.store = null
+  state.sensitive = {}
+  state.migrationError = null
+  state.enabled = {}
+  state.configs = {}
+  state.fibers = new Map()
+  state.errors = {}
+  state.lastError = null
+  state.queue = Promise.resolve()
+
+  let store
+  let sensitive
+  let migration
+  try {
+    sensitive = await resolveSensitiveHandlers(config)
+    state.sensitive = sensitive
+    store = createConfigStore({ profileDir: state.profileDir, sensitive })
+    state.store = store
+    migration = await migrateLegacyFeatureState({
+      profileDir: state.profileDir,
+      patchFile: state.patchFile,
+      manifestFile: state.manifestFile,
+      stateFile: state.stateFile,
+      store,
+      sensitive,
+    })
+  } catch (error) {
+    const info = { code: 'store-unavailable', message: 'configuration store could not be initialised' }
+    state.migrationError = info
+    return { ok: false, migration: 'blocked', rows: [], keys: [], conflicts: [], backupDir: null, backups: [], error: info, mounted: [], failed: {} }
+  }
+
+  if (!migration || migration.ok !== true) {
+    const info = (migration && migration.error) || { code: 'migration-failed', message: 'configuration migration failed' }
+    state.migrationError = info
+    state.enabled = {}
+    return {
+      ...(migration || {}),
+      ok: false,
+      migration: 'blocked',
+      error: info,
+      mounted: [],
+      failed: {},
+    }
+  }
+
+  state.enabled = { ...migration.switches }
+  state.migrationError = null
+  const report = { ...migration, mounted: [], failed: {} }
   await enqueue(async () => {
     for (const def of FEATURE_DEFS) {
       if (!state.enabled[def.id]) continue
-      try { await mountOne(def.id); if (state.fibers.has(def.id)) report.mounted.push(def.id); else report.failed[def.id] = state.errors[def.id] || 'mount failed' }
-      catch (e) { state.errors[def.id] = msg(e); report.failed[def.id] = msg(e) }
+      let ok = false
+      try { ok = await mountOne(def.id) } catch (e) { state.errors[def.id] = 'mount: ' + msg(e); ok = false }
+      if (ok && state.fibers.has(def.id)) report.mounted.push(def.id)
+      else report.failed[def.id] = state.errors[def.id] || 'mount failed'
     }
-  })
-  try {
-    fs.mkdirSync(path.dirname(state.stateFile), { recursive: true })
-    fs.writeFileSync(state.stateFile.replace(/features\.json$/, 'features-diag.json'), JSON.stringify({ at: new Date().toISOString(), ...report }, null, 2))
-  } catch {}
+  }).catch((e) => { report.mountError = msg(e) })
+
+  // Zero-write reruns: diagnostics are only refreshed when migration itself ran.
+  if (report.migration === 'fresh' || report.migration === 'legacy-imported') writeDiag(report)
   return report
 }
 
 export async function setFeatureEnabled(id, enabled) {
-  if (!defs.has(id)) throw Object.assign(new Error('unknown feature: ' + id), { code: 'unknown-feature' })
-  await enqueue(async () => {
-    state.enabled[id] = enabled === true
+  const def = defs.get(id)
+  if (!def) throw codedError('unknown-feature', 'unknown feature: ' + id)
+  return enqueue(async () => {
+    requireNotBlocked()
+    const prevEnabled = { ...state.enabled }
+    const prevErrors = { ...state.errors }
+    const target = enabled === true
+    state.enabled[id] = target
     delete state.errors[id]
-    saveState()
-    if (state.enabled[id]) await mountOne(id)
-    else await unmountOne(id)
+    try {
+      persistState()
+    } catch (error) {
+      state.enabled = prevEnabled
+      state.errors = prevErrors
+      throw error
+    }
+    if (target) await mountOne(id)
+    else {
+      await unmountOne(id)
+      if (!state.fibers.has(id)) delete state.errors[id]
+    }
+    return featureSnapshot()
   })
-  return featureSnapshot()
 }
 
-/**
- * Batch enable/disable built-in features in one queued operation.
- * State is persisted once before mounting/unmounting; unknown ids are ignored so a
- * stale UI selection can never fail the whole batch. Each feature stays isolated:
- * a mount error is recorded on that feature only and reported in the snapshot.
- */
 export async function setFeaturesEnabled(ids, enabled) {
-  const list = Array.isArray(ids)
-    ? [...new Set(ids.map((id) => String(id || "")).filter((id) => defs.has(id)))]
-    : []
-  if (list.length === 0) return featureSnapshot()
-  await enqueue(async () => {
-    for (const id of list) {
-      state.enabled[id] = enabled === true
+  const targets = []
+  for (const raw of Array.isArray(ids) ? ids : []) {
+    const id = String(raw)
+    if (defs.has(id) && !targets.includes(id)) targets.push(id)
+  }
+  return enqueue(async () => {
+    requireNotBlocked()
+    if (targets.length === 0) return featureSnapshot()
+    const prevEnabled = { ...state.enabled }
+    const prevErrors = { ...state.errors }
+    const target = enabled === true
+    for (const id of targets) {
+      state.enabled[id] = target
       delete state.errors[id]
     }
-    saveState()
-    for (const id of list) {
-      if (state.enabled[id]) await mountOne(id)
-      else await unmountOne(id)
+    try {
+      persistState()
+    } catch (error) {
+      state.enabled = prevEnabled
+      state.errors = prevErrors
+      throw error
     }
+    for (const id of targets) {
+      if (target) await mountOne(id)
+      else {
+        await unmountOne(id)
+        if (!state.fibers.has(id)) delete state.errors[id]
+      }
+    }
+    return featureSnapshot()
   })
-  return featureSnapshot()
 }
 
-export function disposeBuiltinFeatures() {
+export async function disposeBuiltinFeatures() {
   return enqueue(async () => {
-    for (const id of [...state.fibers.keys()]) await unmountOne(id)
+    for (const def of FEATURE_DEFS) {
+      if (state.fibers.has(def.id)) await unmountOne(def.id)
+    }
   })
 }
+
+// ---------------------------------------------------------------------------
+// Settings bridge (config-store, revision-checked, redacted on read)
+// ---------------------------------------------------------------------------
+
+function settingsNamespace(def, described) {
+  const base = {
+    revision: described.revision,
+    source: described.source,
+    exists: described.exists,
+    schemaVersion: described.schemaVersion,
+    settings: described.settings,
+    defaults: described.defaults,
+    overriddenKeys: described.overriddenKeys,
+    refreshRequired: described.refreshRequired === true,
+  }
+  return [
+    { ns: def.id, value: described.settings, ...base },
+    { ns: def.dir, value: described.settings, ...base },
+  ]
+}
+
+function envelopeFromDescribe(def, described) {
+  return {
+    id: described.id,
+    revision: described.revision,
+    source: described.source,
+    exists: described.exists,
+    schemaVersion: described.schemaVersion,
+    settings: described.settings,
+    defaults: described.defaults,
+    overriddenKeys: described.overriddenKeys,
+    refreshRequired: described.refreshRequired === true,
+    ns: def.id,
+    value: described.settings,
+    namespaces: settingsNamespace(def, described),
+  }
+}
+
+// 显示偏好由功能在每次 getState/渲染时从 store 实时读取，改变它不需要
+// 重建功能实例。只允许整体数据中除此字段外完全一致时走原地生效；比较的是
+// 合并默认值后的有效设置，避免首次写入时 pruneStored 清理默认值被误判为
+// 运行时配置变化。这里只应列出不含凭据、且不会改变后台任务的显示字段。
+function onlyLiveSettingFieldsChanged(def, beforeEffective, afterEffective) {
+  const fields = def && def.liveSettingFields
+  if (!Array.isArray(fields) || fields.length === 0 || !isPlainObject(beforeEffective) || !isPlainObject(afterEffective)) return false
+  const omit = (settings) => {
+    const copy = { ...settings }
+    for (const key of fields) delete copy[key]
+    return copy
+  }
+  return deepEqual(omit(beforeEffective), omit(afterEffective))
+}
+
+function blockedOrUnavailable() {
+  if (state.migrationError) return { ok: false, error: migrationBlockedError() }
+  if (!state.store) return { ok: false, error: { code: 'store-unavailable', message: 'configuration store is unavailable' } }
+  return null
+}
+
+// A04: the bridge's one-time import action (late browser preference import).
+// Only these two features and these exact fields are importable; the source
+// tag is fixed on the host and can never be supplied by the caller. The store
+// itself guarantees "only fill missing, never-imported fields" and revision
+// checking. View keys, session caches, history and assets are not importable.
+export const BROWSER_PREFERENCE_IMPORT_SOURCE = 'browser-preference'
+export const BROWSER_PREFERENCE_IMPORT_FIELDS = Object.freeze({
+  'composer-provider-label': Object.freeze(['scope']),
+  'session-time-bucket': Object.freeze(['folded']),
+})
 
 export function getFeatureSettingsEnvelope(id) {
   const def = defs.get(id)
   if (!def) return { ok: false, error: { code: 'unknown-feature', message: 'unknown feature: ' + id } }
-  const ns = def.id
-  return { ok: true, value: { namespaces: [{ ns, value: state.configs[id] || {} }, { ns: def.dir, value: state.configs[id] || {} }] } }
+  const blocked = blockedOrUnavailable()
+  if (blocked) return blocked
+  try {
+    const described = state.store.describe(id)
+    return { ok: true, value: envelopeFromDescribe(def, described) }
+  } catch (e) {
+    return { ok: false, error: safeError(e, 'describe-failed') }
+  }
 }
 
-export async function mutateFeatureSettings(id, action, payload) {
+export async function mutateFeatureSettings(id, action, payload, options = {}) {
   const def = defs.get(id)
   if (!def) return { ok: false, error: { code: 'unknown-feature', message: 'unknown feature: ' + id } }
-  if (!['update', 'replace'].includes(action)) return { ok: false, error: { code: 'unsupported-action', message: 'unsupported settings action: ' + action } }
-  let out = null
-  await enqueue(async () => {
-    const prev = state.configs[id] && typeof state.configs[id] === 'object' ? state.configs[id] : {}
-    const next = action === 'replace'
-      ? ((payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload : {})
-      : Object.assign({}, prev, (payload && typeof payload === 'object' && !Array.isArray(payload)) ? payload : {})
-    state.configs[id] = next
-    saveState()
-    out = next
-    if (state.enabled[id]) {
-      await unmountOne(id)
-      try { await mountOne(id) } catch (e) { state.errors[id] = msg(e) }
+  const allowed = new Set(['update', 'replace', 'reset', 'reload', 'importOnce'])
+  if (!allowed.has(action)) return { ok: false, error: { code: 'unsupported-action', message: 'unsupported settings action: ' + String(action) } }
+  const opts = isPlainObject(options) ? options : {}
+  if (action === 'importOnce') {
+    const importable = Object.prototype.hasOwnProperty.call(BROWSER_PREFERENCE_IMPORT_FIELDS, id)
+      ? BROWSER_PREFERENCE_IMPORT_FIELDS[id]
+      : null
+    if (!importable) {
+      return { ok: false, error: { code: 'import-not-allowed', message: 'browser preference import is not allowed for feature: ' + id } }
     }
-  })
-  return { ok: true, value: { ns: def.id, value: out || state.configs[id] || {} } }
+    if (!isPlainObject(payload)) {
+      return { ok: false, error: { code: 'import-not-allowed', message: 'import payload must be an object of importable fields' } }
+    }
+    const keys = Object.keys(payload)
+    if (keys.length === 0) {
+      return { ok: false, error: { code: 'import-not-allowed', message: 'import payload must contain at least one importable field' } }
+    }
+    for (const key of keys) {
+      if (!importable.includes(key)) {
+        return { ok: false, error: { code: 'import-not-allowed', message: 'field is not importable for ' + id + ': ' + key } }
+      }
+    }
+  }
+  let enqueued
+  try {
+    enqueued = enqueue(async () => {
+      requireNotBlocked()
+      const store = state.store
+      // read() 保留原始存储供变更比较；describe().settings 是补全默认值并
+      // 脱敏后的有效视图，仅用于判断这次变更是否只涉及实时显示偏好。
+      const beforeEffective = store.describe(id).settings
+      let res
+      if (action === 'update') {
+        res = await store.update(id, payload, { expectedRevision: opts.expectedRevision })
+      } else if (action === 'replace') {
+        res = await store.replace(id, payload, { expectedRevision: opts.expectedRevision })
+      } else if (action === 'reset') {
+        const writeOpts = { expectedRevision: opts.expectedRevision }
+        if (opts.field !== undefined) writeOpts.field = opts.field
+        res = await store.reset(id, writeOpts)
+      } else if (action === 'importOnce') {
+        if (typeof opts.expectedRevision !== 'string' || opts.expectedRevision === '') {
+          const error = new Error('expectedRevision is required')
+          error.code = 'revision-required'
+          throw error
+        }
+        res = await store.importOnce(id, payload, { expectedRevision: opts.expectedRevision, source: BROWSER_PREFERENCE_IMPORT_SOURCE })
+      } else {
+        const before = store.read(id)
+        // store.reload() returns the redacted describe view (same source as
+        // describe/GET). The raw view is read only to compute `changed` and is
+        // never placed into the response (it contains unredacted references).
+        const afterDescribed = store.reload(id)
+        const afterRaw = store.read(id)
+        const changed = !deepEqual(before.stored, afterRaw.stored)
+        res = {
+          ...afterDescribed,
+          changed,
+          refreshRequired: changed,
+          backup: null,
+        }
+      }
+      const described = {
+        id,
+        revision: res.revision,
+        source: res.source,
+        exists: res.exists,
+        schemaVersion: res.schemaVersion,
+        settings: res.settings,
+        defaults: res.defaults,
+        overriddenKeys: res.overriddenKeys,
+        refreshRequired: res.refreshRequired === true,
+      }
+      const liveOnly = res.changed === true && onlyLiveSettingFieldsChanged(def, beforeEffective, res.settings)
+      // 实时显示偏好不需要刷新界面或重建功能；其余变更保持原有语义。
+      described.refreshRequired = res.refreshRequired === true && !liveOnly
+      const value = {
+        ...envelopeFromDescribe(def, described),
+        changed: res.changed === true,
+        refreshRequired: described.refreshRequired,
+        backup: res.backup || null,
+        remounted: null,
+      }
+      if (Array.isArray(res.importedFields)) value.importedFields = res.importedFields
+      if (Array.isArray(res.skippedFields)) value.skippedFields = res.skippedFields
+
+      if (res.changed === true && !liveOnly && state.enabled[id] === true) {
+        // Rebuild the affected feature so new settings take effect immediately.
+        await unmountOne(id)
+        delete state.errors[id]
+        const ok = await mountOne(id)
+        value.remounted = ok && state.fibers.has(id)
+        if (!value.remounted) {
+          const reason = state.errors[id] || 'feature failed to restart'
+          return {
+            ok: false,
+            error: {
+              code: 'remount-failed',
+              message: 'settings saved but feature failed to restart: ' + reason,
+              refreshRequired: true,
+              revision: res.revision,
+            },
+            value,
+          }
+        }
+      }
+      return { ok: true, value }
+    })
+    return await enqueued
+  } catch (e) {
+    if (e && e.code === 'migration-blocked') return { ok: false, error: migrationBlockedError() }
+    return { ok: false, error: safeError(e) }
+  }
 }
 
 export function __builtinStateForTests() { return state }
-export function __resetBuiltinForTests() { state.ctx = null; state.fibers = new Map(); state.errors = {}; state.enabled = {}; state.configs = {}; state.loaded = false; state.lastError = null; state.queue = Promise.resolve(); moduleCache.clear() }
+export function __resetBuiltinForTests() {
+  state.ctx = null
+  state.profileDir = null
+  state.patchFile = null
+  state.manifestFile = null
+  state.stateFile = null
+  state.diagFile = null
+  state.store = null
+  state.sensitive = {}
+  state.migrationError = null
+  state.fibers = new Map()
+  state.errors = {}
+  state.enabled = {}
+  state.configs = {}
+  state.loaded = false
+  state.lastError = null
+  state.queue = Promise.resolve()
+  moduleCache.clear()
+}

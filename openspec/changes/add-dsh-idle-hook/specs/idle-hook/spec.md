@@ -162,8 +162,8 @@
 
 #### Scenario: 规则变量覆盖全局变量
 
-- **WHEN** 全局配 `MAIL_RECEIVER=a@corp.netease.com`，某条规则配 `MAIL_RECEIVER=b@corp.netease.com`
-- **THEN** 该规则执行时脚本读到 `b@corp.netease.com`，其它规则仍读到全局值
+- **WHEN** 全局配 `MAIL_RECEIVER=a@example.com`，某条规则配 `MAIL_RECEIVER=b@example.com`
+- **THEN** 该规则执行时脚本读到 `b@example.com`，其它规则仍读到全局值
 
 #### Scenario: 插件注入的上下文不可被覆盖
 

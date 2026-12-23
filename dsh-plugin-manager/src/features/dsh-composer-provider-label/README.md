@@ -2,7 +2,7 @@
 
 在 DSH Web GUI 的 composer（输入框）里，模型选择器左边加一枚 **provider 标签**：把「下一次请求实际会打到哪个提供方」直接说清楚，让同一模型名下的多条路由可以区分；点开它就是一个**提供方 / 模型 / 推理档三级选择菜单**。
 
-例如同一台机器上 `deepseek-v4-flash` 同时挂在 ark、codemaker、bai、openroputer 四家时，输入区原本只显示 `DeepSeek-V4-Flash · high`，装了这个插件后读作：
+例如同一台机器上 `deepseek-v4-flash` 同时挂在 ark、acme、bai、openrouter 四家时，输入区原本只显示 `DeepSeek-V4-Flash · high`，装了这个插件后读作：
 
 ```
 office · DeepSeek-V4-Flash · high
@@ -72,14 +72,14 @@ composer 工具行右侧组、**模型选择器左边一格**：`[…] [provider
 1. **settings 里的别名**：`providerAliases` 中用户写的短名。命名空间随世代不同——**0.2.0 起是条目 id `composer-provider-label`**（设置服务投影条目自身的 `Config`），0.1.x 是声明段 `dsh-composer-provider-label`（客户端两个都认）；
 2. **内置表**：只预置 `deepseek-official → office`（官方 provider 的注册显示名硬编码为 `DeepSeek`，太泛，所以内置一个覆盖）；
 3. **注册显示名**（目录里 `group.name`，即 settings 里该 provider 的 `displayName`），**剪掉尾部括号段**——`ARK (Coding Plan)` 显示为 `ARK`，完整名留在 tooltip；
-4. 都拿不到 → 显示 provider **id**（如 `codemaker` 没配 displayName 时就是 `codemaker`）。
+4. 都拿不到 → 显示 provider **id**（如 `acme` 没配 displayName 时就是 `acme`）。
 
 想给某个 provider 起短名，在 `settings.yaml`（或设置页）里写：
 
 ```yaml
 dsh-composer-provider-label:
   providerAliases:
-    codemaker: cm        # 自定义
+    acme: cm        # 自定义
     deepseek-official: DeepSeek  # 改掉内置的 office
 ```
 

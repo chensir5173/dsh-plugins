@@ -37,7 +37,7 @@
 - `sub-plugins/dsh-hindsight-model/README.md`：顶部退役横幅（原文保留作历史参考）
 - `docs/knowledge/README.md`：索引加一行
 - `package.json` + `dsh-plugin-manager/package.json`：**0.3.10 → 0.3.11**（仓库规则：动管理器就同步 patch）
-- **仓库之外**：`C:\Users\chenjunhao04\.dsh\profiles\desktop\cordis.patch.yml` 的 `- id: hindsight-model` 那一行加 `disabled: true`
+- **仓库之外**：`C:\Users\dev\.dsh\profiles\desktop\cordis.patch.yml` 的 `- id: hindsight-model` 那一行加 `disabled: true`
 
 ## 五、验证
 

@@ -11,7 +11,7 @@
 渠道（同目录下的其它示例脚本）：
   macos  -> notify-macos.sh      windows -> notify-windows.ps1
   bark   -> notify-bark.py       ntfy    -> notify-ntfy.sh
-  webhook-> notify-webhook.sh    popo    -> notify-popo.py
+  webhook-> notify-webhook.sh    chat    -> notify-chat.py
 
 渠道配置（环境变量，逗号分隔；也可用 --channels）：
   ROUTER_CHANNELS            所有原因都用这些渠道，例如 macos,ntfy
@@ -28,9 +28,9 @@
   超时   : 默认 30 秒 —— 本脚本给每个渠道 8 秒、总预算 20 秒，绝不超过。
 
 用法：
-  echo '{"sessionTitle":"修 bug","reason":"approval"}' | ROUTER_CHANNELS=macos,popo ./notify-router.py
+  echo '{"sessionTitle":"修 bug","reason":"approval"}' | ROUTER_CHANNELS=macos,chat ./notify-router.py
   ROUTER_CHANNELS=macos,ntfy ./notify-router.py --dry-run     # 全链路试跑，不发
-  ./notify-router.py --channels macos,popo --dry-run
+  ./notify-router.py --channels macos,chat --dry-run
 """
 
 import json
@@ -47,7 +47,7 @@ PER_CHANNEL_TIMEOUT = 8   # 秒：单个渠道脚本最多跑多久
 BUDGET_SECONDS = 20       # 秒：整个路由器最多跑多久（插件默认 30 秒杀进程）
 
 # 渠道 -> (脚本名, 是否只在某个平台跑)
-# 「内网 notify」的几个脚本（popo / mail）默认放在 examples/private/ 下（该目录被 .gitignore 忽略，
+# 自定义通知网关的几个脚本（chat / mail）默认放在 examples/private/ 下（该目录被 .gitignore 忽略，
 # 不入库）；脚本名在 examples/ 与 examples/private/ 两处都会找，随便你放哪儿。
 CHANNELS = {
     "macos": ("notify-macos.sh", "darwin"),
@@ -55,7 +55,7 @@ CHANNELS = {
     "bark": ("notify-bark.py", None),
     "ntfy": ("notify-ntfy.sh", None),
     "webhook": ("notify-webhook.sh", None),
-    "popo": ("notify-popo.py", None),
+    "chat": ("notify-chat.py", None),
     "mail": ("notify-mail.py", None),
 }
 

@@ -187,8 +187,8 @@ DSH 停下来的时候，把消息推到你真正会看到的地方——**本�
 
 设置页顶部有一张**全局环境变量**表，每条规则的表单里也有同样一张——**变量名 / 值两列，每行可删、底部「+ 添加一行」**：
 
-- **全局**：所有规则共用，适合放 `NOTIFY_ACCESS_KEY`、`POPO_RECEIVER`、`MAIL_RECEIVER` 这类变量，配一次就够了。
-- **规则级**：只对该规则生效，**同名时覆盖全局**（例如 A 规则发 POPO、B 规则只发邮件）。
+- **全局**：所有规则共用，适合放 `NOTIFY_ACCESS_KEY`、`CHAT_RECEIVER`、`MAIL_RECEIVER` 这类变量，配一次就够了。
+- **规则级**：只对该规则生效，**同名时覆盖全局**（例如 A 规则发聊天渠道、B 规则只发邮件）。
 - **合并顺序**：DSH 进程环境 → 全局 → 该规则 → 插件注入的 `NOTIFY_HUB_*`。
 - **`NOTIFY_HUB_*`（以及旧的 `IDLE_HOOK_*`）不可覆盖**：插件注入的触发上下文永远优先——你配了同名键会被忽略，界面只提示不报错，脚本拿到的仍是真实值。
 - **占位符**：值里可用 `{sessionId}` `{cwd}` `{title}` `{reason}` `{detail}` `{rule}` `{time}`，例如 `PROJECT_DIR={cwd}`。
@@ -223,14 +223,14 @@ DSH 停下来的时候，把消息推到你真正会看到的地方——**本�
 | `notify-bark.py` | Bark 手机推送（Python 3） | `BARK_KEY`（`BARK_BASE` 可选） |
 | `notify-ntfy.sh` | ntfy 推送 | `NTFY_TOPIC`（`NTFY_BASE` 可选） |
 | `notify-webhook.sh` | 飞书 / 企业微信 / 钉钉 / Telegram / Slack | `WEBHOOK_KIND` + 对应 URL/token |
-| `private/notify-popo.py` | **网易 POPO**（notify 接口，Python 3） | `POPO_ACCESS_KEY`、`POPO_RECEIVER` |
+| `private/notify-chat.py` | **聊天渠道**（自定义通知网关，Python 3） | `CHAT_ACCESS_KEY`、`CHAT_RECEIVER` |
 | `private/notify-mail.py` | **只发邮件**（同一接口；支持抄送/密送、HTML 正文、附件） | `NOTIFY_ACCESS_KEY`、`MAIL_RECEIVER` |
-| `private/notify-popo-mail.py` | **网易 POPO + 邮件** 二合一 —— ⚠️ **默认两个渠道都发**，只发一个要在参数里加 `--only mail` / `--only popo`（可 `--batch` 一条请求发两条；支持群里 @、附件） | `NOTIFY_ACCESS_KEY` + `POPO_RECEIVER` / `MAIL_RECEIVER` |
+| `private/notify-chat-mail.py` | **聊天渠道 + 邮件** 二合一 —— ⚠️ **默认两个渠道都发**，只发一个要在参数里加 `--only mail` / `--only chat`（可 `--batch` 一条请求发两条；支持群里 @、附件） | `NOTIFY_ACCESS_KEY` + `CHAT_RECEIVER` / `MAIL_RECEIVER` |
 | `notify-router.py` | 按 `reason` 分流到不同通道/文案 | 见文件头注释 |
 >
-> 带 `private/` 前缀的三个（POPO / 邮件 / 二合一）放在 `examples/private/` —— 该目录被 `.gitignore` 忽略（`**/examples/private/`），**不入库**，新克隆的仓库里没有它们。你自己那份不想提交的脚本（内网接口、个人配置）也放这儿；`examples/README.md` 保留了它们的接口说明。
+> 带 `private/` 前缀的三个（聊天渠道 / 邮件 / 二合一）放在 `examples/private/` —— 该目录被 `.gitignore` 忽略（`**/examples/private/`），**不入库**，新克隆的仓库里没有它们。你自己那份不想提交的脚本（自定义网关接口、个人配置）也放这儿；`examples/README.md` 用一套虚构网关保留了它们的接口说明。
 >
-> 既然插件已经内置 SMTP 邮件通道，`private/notify-mail.py` 这类「走内网 notify 接口」的脚本仍然有用（企业内网投递），但个人邮箱场景直接用邮件通道更省事。
+> 既然插件已经内置 SMTP 邮件通道，`private/notify-mail.py` 这类「走自定义网关接口」的脚本仍然有用（例如需要统一走自己的通知网关），但个人邮箱场景直接用邮件通道更省事。
 
 密钥怎么给（按省事程度自上而下）：① **写进上面的环境变量框**（全局配一次、规则可覆盖；明文落在配置文件）；② 启动 DSH 前 `export` → 脚本自动继承（不落盘）；③ 直接写在规则的「参数」里（如 `--token=xxx`，同样明文落盘）；④ 直接写进脚本（本地脚本，风险自负）。用法与坑见 `examples/README.md`。
 

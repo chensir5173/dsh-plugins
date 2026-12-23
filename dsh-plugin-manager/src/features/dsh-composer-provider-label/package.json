@@ -1,7 +1,7 @@
 {
   "name": "dsh-composer-provider-label",
   "version": "0.1.2",
-  "description": "Show the provider behind the composer's current model (office · DeepSeek-V4-Flash), so routes that share one model name — ark, codemaker, bai, openroputer — stay distinguishable. Client plugin registered into the empty conversation.input.right slot; the node half only declares an optional settings namespace (dsh-composer-provider-label.providerAliases) so aliases can be edited in the settings page or settings.yaml, and degrades to the built-in map when that dependency is unavailable.",
+  "description": "Show the provider behind the composer's current model (office · DeepSeek-V4-Flash), so routes that share one model name — ark, acme, bai, openrouter — stay distinguishable. Client plugin registered into the empty conversation.input.right slot; the node half only declares an optional settings namespace (dsh-composer-provider-label.providerAliases) so aliases can be edited in the settings page or settings.yaml, and degrades to the built-in map when that dependency is unavailable.",
   "type": "module",
   "license": "MIT",
   "publishConfig": {

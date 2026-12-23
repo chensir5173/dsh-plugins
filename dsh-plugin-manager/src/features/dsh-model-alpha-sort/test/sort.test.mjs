@@ -48,13 +48,13 @@ check('collatorFor: 非法 locale 回退而不抛错', () => {
 // --- keys --------------------------------------------------------------------
 
 check('sortKeyOf: 显示名优先、去空白', () => {
-  assert.equal(sort.sortKeyOf(model('gpt-6-astra', '  GPT 6 Astra  ')), 'GPT 6 Astra')
+  assert.equal(sort.sortKeyOf(model('example-large', '  Example Large  ')), 'Example Large')
 })
 
 check('sortKeyOf: 空显示名回退 id', () => {
-  assert.equal(sort.sortKeyOf(model('gpt-6-astra', '   ')), 'gpt-6-astra')
-  assert.equal(sort.sortKeyOf(model('gpt-6-astra', '')), 'gpt-6-astra')
-  assert.equal(sort.sortKeyOf(model('gpt-6-astra')), 'gpt-6-astra')
+  assert.equal(sort.sortKeyOf(model('example-large', '   ')), 'example-large')
+  assert.equal(sort.sortKeyOf(model('example-large', '')), 'example-large')
+  assert.equal(sort.sortKeyOf(model('example-large')), 'example-large')
 })
 
 check('sortKeyOf: sortBy=id 时取 id', () => {
@@ -70,7 +70,7 @@ check('modelIdOf: 非字符串 id 安全转换', () => {
 // --- comparison --------------------------------------------------------------
 
 check('sortModels: 显示名升序', () => {
-  const input = [model('gpt', 'GPT 6 Astra'), model('claude', 'Claude Haiku 5.5'), model('qwen', 'Qwen 3.8 Flash')]
+  const input = [model('gpt', 'Example Large'), model('claude', 'Claude Haiku 5.5'), model('qwen', 'Qwen 3.8 Flash')]
   const sorted = sort.sortModels(input)
   assert.deepEqual(sorted.map((item) => item.id), ['claude', 'gpt', 'qwen'])
 })
@@ -142,17 +142,17 @@ check('isSorted: 降序方向', () => {
 // --- path helpers ------------------------------------------------------------
 
 check('getAtPath: 命中与缺失', () => {
-  const root = { providers: { codemaker: { models: [1, 2] } } }
-  assert.deepEqual(sort.getAtPath(root, ['providers', 'codemaker', 'models']), [1, 2])
+  const root = { providers: { acme: { models: [1, 2] } } }
+  assert.deepEqual(sort.getAtPath(root, ['providers', 'acme', 'models']), [1, 2])
   assert.equal(sort.getAtPath(root, ['providers', 'missing', 'models']), undefined)
   assert.equal(sort.getAtPath(null, ['a']), undefined)
   assert.equal(sort.getAtPath(root, []), root)
 })
 
 check('sortPathOf: 追加 models，且不修改入参', () => {
-  const base = ['providers', 'codemaker']
-  assert.deepEqual(sort.sortPathOf(base), ['providers', 'codemaker', 'models'])
-  assert.deepEqual(base, ['providers', 'codemaker'])
+  const base = ['providers', 'acme']
+  assert.deepEqual(sort.sortPathOf(base), ['providers', 'acme', 'models'])
+  assert.deepEqual(base, ['providers', 'acme'])
   assert.deepEqual(sort.sortPathOf(undefined), ['models'])
 })
 

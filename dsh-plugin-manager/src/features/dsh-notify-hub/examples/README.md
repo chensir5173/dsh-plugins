@@ -35,15 +35,15 @@ NOTIFY_HUB_TIME         # ISO 8601 触发时刻
 
 ## `private/` 目录（刻意不入库）
 
-`examples/private/` 是留给**不需要提交**的脚本的：公司内网接口的脚本、带你个人配置的脚本、临时改的版本，都可以放这儿。该目录已被仓库 `.gitignore` 忽略（规则 `**/examples/private/`），放进去的东西不会进 git。
+`examples/private/` 是留给**不需要提交**的脚本的：对接私有通知网关的脚本、带你个人配置的脚本、临时改的版本，都可以放这儿。该目录已被仓库 `.gitignore` 忽略（规则 `**/examples/private/`），放进去的东西不会进 git。
 
-⚠️ 因此：**新克隆的仓库里没有 `private/` 下的脚本**。本 README 保留它们的用途与接口说明（端点、请求头、payload 形状都写在下面），照着自己写一份放进 `private/` 即可，或把任意示例复制进去改。当前放在 `private/` 的是：
+⚠️ 因此：**新克隆的仓库里没有 `private/` 下的脚本**。本 README 用一套**虚构的通用通知网关**说明这类脚本的用途与接口形状（端点、请求头、payload 都写在下面），照着自己环境的网关写一份放进 `private/` 即可，或把任意示例复制进去改。下文的文件名为约定示例：
 
 | 文件 | 说明 |
 | --- | --- |
-| `private/notify-popo.py` | 只发 POPO（公司内网 notify 服务） |
-| `private/notify-mail.py` | 只发邮件（同一接口） |
-| `private/notify-popo-mail.py` | 上面两个合一，默认两个渠道都发 |
+| `private/notify-chat.py` | 只发聊天渠道（自定义通知网关） |
+| `private/notify-mail.py` | 只发邮件（同一网关接口） |
+| `private/notify-chat-mail.py` | 上面两个合一，默认两个渠道都发 |
 
 `notify-router.py` 会在 `examples/` 与 `examples/private/` **两处**找渠道脚本，所以你把这些脚本放哪边都能被路由到。
 
@@ -56,82 +56,84 @@ NOTIFY_HUB_TIME         # ISO 8601 触发时刻
 | `notify-bark.py` | 手机推送（iOS，Bark）：POST 到 Bark 的路径式接口 | `BARK_KEY` | `BARK_BASE`（默认 https://api.day.app）、`BARK_SOUND`、`BARK_GROUP`、`BARK_LEVEL`、`BARK_ICON` |
 | `notify-ntfy.sh` | ntfy 推送（安卓/iOS/桌面都能收，也可自建） | `NTFY_TOPIC` | `NTFY_BASE`（默认 https://ntfy.sh）、`NTFY_TOKEN`、`NTFY_PRIORITY`、`NTFY_TAGS` |
 | `notify-webhook.sh` | 一个脚本覆盖 5 家聊天机器人：飞书 / 企业微信 / 钉钉 / Telegram / Slack（按每家要求的 JSON 分别拼） | `WEBHOOK_KIND` + `WEBHOOK_URL`；telegram 用 `TELEGRAM_BOT_TOKEN`+`TELEGRAM_CHAT_ID` | `FEISHU_WEBHOOK_URL` / `WECOM_WEBHOOK_URL` / `DINGTALK_WEBHOOK_URL` / `SLACK_WEBHOOK_URL` |
-| `private/notify-popo.py` | **网易 POPO**（公司内网 notify 服务，办公网 / 内网两套地址） | `POPO_ACCESS_KEY`、`POPO_RECEIVER` | `POPO_BASE`、`POPO_SENDER` |
-| `private/notify-mail.py` | **只发邮件**（同一个 notify 接口；支持抄送/密送、HTML 正文、附件） | `NOTIFY_ACCESS_KEY`、`MAIL_RECEIVER` | `NOTIFY_BASE`/`MAIL_BASE`、`MAIL_CC`/`MAIL_BCC`、`MAIL_SUBJECT_PREFIX`、`MAIL_IS_HTML`、`MAIL_ATTACHMENT`、`MAIL_SENDER` |
-| `private/notify-popo-mail.py` | **网易 POPO + 邮件** 二合一 —— ⚠️ **默认两个渠道都发**；想只用其中一个请直接用上面两个单渠道脚本（或加 `--only mail` / `--only popo`） | `NOTIFY_ACCESS_KEY` + `POPO_RECEIVER` / `MAIL_RECEIVER`（至少配一个） | `NOTIFY_BASE`（切内网）、`POPO_BASE` / `MAIL_BASE`、`POPO_AT_ALL` / `POPO_AT_LIST`、`MAIL_CC` / `MAIL_BCC`、`MAIL_SUBJECT_PREFIX`、`MAIL_IS_HTML`、`MAIL_ATTACHMENT`、`POPO_SENDER` / `MAIL_SENDER` |
+| `private/notify-chat.py` | **聊天渠道**（自定义通知网关，两个环境各一套地址） | `CHAT_ACCESS_KEY`、`CHAT_RECEIVER` | `CHAT_BASE`、`CHAT_SENDER` |
+| `private/notify-mail.py` | **只发邮件**（同一个网关接口；支持抄送/密送、HTML 正文、附件） | `NOTIFY_ACCESS_KEY`、`MAIL_RECEIVER` | `NOTIFY_BASE`/`MAIL_BASE`、`MAIL_CC`/`MAIL_BCC`、`MAIL_SUBJECT_PREFIX`、`MAIL_IS_HTML`、`MAIL_ATTACHMENT`、`MAIL_SENDER` |
+| `private/notify-chat-mail.py` | **聊天 + 邮件** 二合一 —— ⚠️ **默认两个渠道都发**；想只用其中一个请直接用上面两个单渠道脚本（或加 `--only mail` / `--only chat`） | `NOTIFY_ACCESS_KEY` + `CHAT_RECEIVER` / `MAIL_RECEIVER`（至少配一个） | `NOTIFY_BASE`、`CHAT_BASE` / `MAIL_BASE`、`CHAT_AT_ALL` / `CHAT_AT_LIST`、`MAIL_CC` / `MAIL_BCC`、`MAIL_SUBJECT_PREFIX`、`MAIL_IS_HTML`、`MAIL_ATTACHMENT`、`CHAT_SENDER` / `MAIL_SENDER` |
 | `notify-router.py` | 调度器：按 `reason` 换语气（等待批准=⚠️+响 3 声、等待回答=🙋+响 2 声、一轮结束=安静）并把消息分发给上面任意几个渠道 | 无（默认只跑本机桌面） | `ROUTER_CHANNELS`、`ROUTER_CHANNELS_APPROVAL` / `ROUTER_CHANNELS_QUESTION` / `ROUTER_CHANNELS_TURN_END` |
 
-**POPO 的两个地址**（`POPO_BASE`，默认走办公网）：
+> 下表与 `private/` 相关的网关均为**虚构示例**（域名使用保留的 `example.com`），不是任何真实服务；请替换为你自己网关的地址与字段约定。
+
+**聊天网关的两个示例地址**（`CHAT_BASE`，默认走第一个）：
 
 ```
-办公网（默认）: http://notify.nie.netease.com/api/v1/messages
-内网          : http://int.notify.nie.netease.com/api/v1/messages
+默认:   https://notify.example.com/api/v1/messages
+备用:   https://notify.internal.example.com/api/v1/messages
 ```
 
-请求头 `X-Notify-AccessKey: <POPO_ACCESS_KEY>`，请求体：
+请求头 `X-Notify-AccessKey: <CHAT_ACCESS_KEY>`，请求体：
 
 ```json
-{"message_type":"popo","sender":"sanotify@mesg.corp.netease.com","receiver_list":["zhangsan@corp.netease.com"],"content":"..."}
+{"message_type":"chat","sender":"notify@example.com","receiver_list":["alice@example.com"],"content":"..."}
 ```
 
-`POPO_RECEIVER` 支持单个或多个（逗号分隔），三种写法：邮箱 `zhangsan@corp.netease.com`、协议号 `auth_user:zhangsan`、群号（纯数字）。收件人写错（占位符、缺域的裸名字）**脚本会在本地就拒绝**，不会再让服务端回一句难懂的 `reciever_list is needed`。
+`CHAT_RECEIVER` 支持单个或多个（逗号分隔），三种写法：邮箱 `alice@example.com`、用户标识 `auth_user:alice`、群组号（纯数字）。收件人写错（占位符、缺域的裸名字）**脚本会在本地就拒绝**，不会把明显无效的请求发给服务端。
 
 **变量名对照**（别在这里踩坑）：
 
-| 变量 | `private/notify-popo.py` | `private/notify-popo-mail.py` |
+| 变量 | `private/notify-chat.py` | `private/notify-chat-mail.py` |
 | --- | --- | --- |
-| 密钥 | `POPO_ACCESS_KEY` / `NOTIFY_ACCESS_KEY`（都认） | `NOTIFY_ACCESS_KEY` / `POPO_ACCESS_KEY` / `MAIL_ACCESS_KEY`（都认） |
-| POPO 收件人 | `POPO_RECEIVER` | `POPO_RECEIVER` |
+| 密钥 | `CHAT_ACCESS_KEY` / `NOTIFY_ACCESS_KEY`（都认） | `NOTIFY_ACCESS_KEY` / `CHAT_ACCESS_KEY` / `MAIL_ACCESS_KEY`（都认） |
+| 聊天收件人 | `CHAT_RECEIVER` | `CHAT_RECEIVER` |
 | 邮件收件人 | — | `MAIL_RECEIVER` |
 
 **手动在终端里跑**（用插件跑时不需要 —— 插件的全局环境变量会自动注入）：
 
 ```bash
-export POPO_ACCESS_KEY=你的密钥
-export POPO_RECEIVER=you@corp.netease.com
-python3.11 <示例目录>/notify-popo.py            # 或 --access-key / --receiver 直接传
+export CHAT_ACCESS_KEY=your_access_key
+export CHAT_RECEIVER=alice@example.com
+python3.11 <示例目录>/notify-chat.py            # 或 --access-key / --receiver 直接传
 ```
 
 ### 该用哪个脚本？
 
 | 你想发什么 | 用哪个 |
 | --- | --- |
-| 只发 POPO | `private/notify-popo.py` |
+| 只发聊天渠道 | `private/notify-chat.py` |
 | **只发邮件** | `private/notify-mail.py` |
-| 两个都要 | `private/notify-popo-mail.py`（默认两个都发，也可 `--only mail` / `--only popo` 挑一个） |
+| 两个都要 | `private/notify-chat-mail.py`（默认两个都发，也可 `--only mail` / `--only chat` 挑一个） |
 
-### 一次配齐 POPO + 邮件：`private/notify-popo-mail.py`
+### 一次配齐 聊天 + 邮件：`private/notify-chat-mail.py`
 
-> ⚠️ **这个脚本默认「两个渠道都发」**：只要 `POPO_RECEIVER` 和 `MAIL_RECEIVER` 都有值，它就会既发 POPO 又发邮件。
-> 所以**关掉「popo通知」那条规则并不能阻止 POPO** —— 如果你的「邮件通知」规则跑的是这个脚本，它照样会发 POPO。
-> 想只发一个渠道：在规则的「**参数**」里加一行 `--only mail`（或 `--only popo`），或把全局变量里不需要的那个收件人删掉。
-> 每次执行的第一行都会打印 `渠道：popo + mail`，执行历史里一眼可见。
+> ⚠️ **这个脚本默认「两个渠道都发」**：只要 `CHAT_RECEIVER` 和 `MAIL_RECEIVER` 都有值，它就会既发聊天消息又发邮件。
+> 所以**关掉「聊天通知」那条规则并不能阻止聊天渠道** —— 如果你的「邮件通知」规则跑的是这个脚本，它照样会发聊天消息。
+> 想只发一个渠道：在规则的「**参数**」里加一行 `--only mail`（或 `--only chat`），或把全局变量里不需要的那个收件人删掉。
+> 每次执行的第一行都会打印 `渠道：chat + mail`，执行历史里一眼可见。
 
-两个渠道走的是**同一个** notify 接口，只是 `message_type` 不同，所以合成一个脚本更省事：
+两个渠道走的是**同一个**网关接口，只是 `message_type` 不同，所以合成一个脚本更省事：
 
 ```bash
 # 环境变量（最小配置：密钥 + 至少一个收件人）
 export NOTIFY_ACCESS_KEY=your_access_key
-export POPO_RECEIVER=you@corp.netease.com          # 可写 auth_user:yourname 或 群号
-export MAIL_RECEIVER=you@corp.netease.com         # 邮件；不要用 gmail
-# 内网机器把地址切过去
-export NOTIFY_BASE=http://int.notify.nie.netease.com/api/v1/messages
+export CHAT_RECEIVER=alice@example.com          # 可写 auth_user:alice 或 群组号
+export MAIL_RECEIVER=alice@example.com         # 邮件收件地址
+# 切到备用地址
+export NOTIFY_BASE=https://notify.internal.example.com/api/v1/messages
 dsh ...
 ```
 
 ```bash
-./private/notify-popo-mail.py --dry-run          # 打印将要发送的两条 JSON（密钥打码），先看一眼
-./private/notify-popo-mail.py --only mail        # 只发邮件
-./private/notify-popo-mail.py --only popo        # 只发 POPO
-./private/notify-popo-mail.py --batch            # 上面两条合成一次请求（接口支持数组体）
-./private/notify-popo-mail.py --attach ./build.log --only mail   # 带附件（超 5M 会被拒绝）
+./private/notify-chat-mail.py --dry-run          # 打印将要发送的两条 JSON（密钥打码），先看一眼
+./private/notify-chat-mail.py --only mail        # 只发邮件
+./private/notify-chat-mail.py --only chat        # 只发聊天渠道
+./private/notify-chat-mail.py --batch            # 上面两条合成一次请求（接口支持数组体）
+./private/notify-chat-mail.py --attach ./build.log --only mail   # 带附件（大小上限由你的网关决定）
 ```
 
 邮件主题默认是 `[DSH] <短标签> · <会话标题>`（例如 `[DSH] 等你批准 · 部署预发环境`），前缀可用 `MAIL_SUBJECT_PREFIX` 改；`--subject` 可直接覆盖。
 
-> ⚠️ **实测的字段名坑（2026-09-20，本机复现）**：线上这个 notify 部署实际校验的是**拼错的字段名 `reciever_list`**，而官方参考实现与文档写的是 `receiver_list`。只发正确拼写会**稳定**拿到 `HTTP 400 reciever_list is needed`（它自己的报错信息也是这么拼的，等于把答案写在脸上了）。本仓库的示例脚本**两个字段名都发**，所以两种部署都能用——但你自己写脚本、或改别的工具调这个接口时，要注意这个拼写差异；邮件与 POPO 两个 `message_type` 都受影响。
+> ⚠️ **以自己的网关协议为准**：上面只是示例形状。不同网关的字段拼写、是否接受多个收件人、是否支持 `auth_user` / 群组、附件大小与是否可撤回都可能不同；接入前先用 `--dry-run` 核对 JSON，并对照你的网关文档确认字段名。
 
-**官方参考实现里的坑，脚本已按此实现**：邮件与 POPO 发出后**都无法撤回**；邮件正文+附件合计别超 **5M**（超了平台不写日志、超 20M 发不出去）；**不能给 gmail 发**；POPO **不能同时往群里和个人发**（脚本检测到混合收件人会告警，请分两次）；`auth_user` 收件人需对方已绑定 POPO 号；**易信 2024 年已下线**、**电话（phone）接口 2026-09-08 起不再支持**，本脚本不使用它们。
+**对接自定义网关时的注意点**：聊天消息与邮件发出后**通常无法撤回**；附件大小上限以网关为准；聊天渠道尽量**不要同时往群里和个人发**（脚本检测到混合收件人会告警，请分两次）；群组 / 用户标识的写法与绑定关系以你的网关为准。
 
 ## 填进规则表单的对照表
 
@@ -144,9 +146,9 @@ dsh ...
 | notify-bark.py | `<示例目录>/notify-bark.py` | 留空（或 `--key` 你的 key） | 留空 | 留空 |
 | notify-ntfy.sh | `<示例目录>/notify-ntfy.sh` | 留空（或 `--topic` 你的主题） | 留空 | 留空 |
 | notify-webhook.sh | `<示例目录>/notify-webhook.sh` | `--url=https://...`（可再加 `--kind=wecom`） | 留空 | 留空 |
-| private/notify-popo.py | `<示例目录>/private/notify-popo.py` | `--receiver` `you@corp.netease.com` | 留空 | 留空 |
-| private/notify-popo-mail.py | `<示例目录>/private/notify-popo-mail.py` | 留空（或 `--only` `mail`） | 留空 | 留空 |
-| notify-router.py | `<示例目录>/notify-router.py` | `--channels` `macos,popo` | 留空 | 留空 |
+| private/notify-chat.py | `<示例目录>/private/notify-chat.py` | `--receiver` `alice@example.com` | 留空 | 留空 |
+| private/notify-chat-mail.py | `<示例目录>/private/notify-chat-mail.py` | 留空（或 `--only` `mail`） | 留空 | 留空 |
+| notify-router.py | `<示例目录>/notify-router.py` | `--channels` `macos,chat` | 留空 | 留空 |
 
 - **解释器留空**：插件按扩展名自动选（`.sh`→bash、`.py`→python3、`.ps1`→powershell），只有想指定别的解释器时才填。
 - **工作目录留空**：留空就用触发它的会话目录；脚本自己会在消息里带上真正的项目路径。
@@ -161,8 +163,8 @@ dsh ...
 
 ```
 NOTIFY_ACCESS_KEY=your_access_key
-POPO_RECEIVER=you@corp.netease.com
-MAIL_RECEIVER=you@corp.netease.com
+CHAT_RECEIVER=alice@example.com
+MAIL_RECEIVER=alice@example.com
 ```
 
 值会明文落在 `<DSH_HOME 或 ~/.dsh>/settings.yaml`；变量**名**会记进执行历史，变量**值**不会。
@@ -170,8 +172,8 @@ MAIL_RECEIVER=you@corp.netease.com
 **（b）启动 dsh 前 export**（不落盘，最安全）
 
 ```bash
-export POPO_ACCESS_KEY=your_access_key
-export POPO_RECEIVER=you@corp.netease.com
+export CHAT_ACCESS_KEY=your_access_key
+export CHAT_RECEIVER=alice@example.com
 export BARK_KEY=your_bark_key
 dsh ...            # 必须在同一个终端里启动 dsh，否则读不到
 ```
@@ -179,11 +181,11 @@ dsh ...            # 必须在同一个终端里启动 dsh，否则读不到
 **（c）直接写在规则的「参数」里**（配置里是明文，注意别把配置同步到公开地方）
 
 ```
-命令:   /Users/you/projects/dsh-plugins/dsh-notify-hub/examples/private/notify-popo.py
+命令:   /Users/dev/projects/dsh-plugins/dsh-notify-hub/examples/private/notify-chat.py
 参数:   --access-key
         your_access_key
         --receiver
-        you@corp.netease.com
+        alice@example.com
 ```
 
 同样的写法适用于 `notify-webhook.sh --url=https://open.feishu.cn/open-apis/bot/v2/hook/xxx`、`notify-bark.py --key your_bark_key`、`notify-ntfy.sh --topic your_long_random_topic`。
@@ -191,8 +193,8 @@ dsh ...            # 必须在同一个终端里启动 dsh，否则读不到
 **（d）直接写进脚本**（本地自己用，风险自负）
 
 ```bash
-# notify-macos.sh 顶部之类的位置，改成
-POPO_ACCESS_KEY="your_access_key"   # 只在你自己的机器上、被 git 忽略的副本里这么干
+# notify-chat.py 顶部之类的位置，改成
+CHAT_ACCESS_KEY="your_access_key"   # 只在你自己的机器上、被 git 忽略的副本里这么干
 ```
 
 ## 注意事项
@@ -207,4 +209,4 @@ POPO_ACCESS_KEY="your_access_key"   # 只在你自己的机器上、被 git 忽�
 
 ## 依赖
 
-bash + curl + python3（`notify-bark.py` / `private/notify-popo.py` / `notify-router.py` 只用标准库，无第三方包）+ Windows PowerShell 5.1。macOS 上 python3 来自 Xcode Command Line Tools；`notify-macos.sh` 在完全没有 python3 的环境里也能跑（用 grep/sed 兜底解析 stdin）。
+bash + curl + python3（`notify-bark.py` / `private/notify-chat.py` / `notify-router.py` 只用标准库，无第三方包）+ Windows PowerShell 5.1。macOS 上 python3 来自 Xcode Command Line Tools；`notify-macos.sh` 在完全没有 python3 的环境里也能跑（用 grep/sed 兜底解析 stdin）。

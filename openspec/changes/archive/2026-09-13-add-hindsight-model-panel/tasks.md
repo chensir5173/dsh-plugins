@@ -27,8 +27,8 @@
 
 ## 5. 宿主半：从 DSH 读取
 
-- [x] 5.1 读默认模型选择：`ctx.get('agentDefaultModel')` 懒取 + `currentSelection()`（同步方法）。验证：mock ctx 单测；真机对照 `settings.yaml` 的 `provider: codemaker` / `model: deepseek-flash`。
-- [x] 5.2 读路由端点：`ctx.get('llm').listConfigurableProviders()` → `ctx.get('settings').get(settingsNs)` 按 `settingsPath` 下钻取 `baseURL` / `apiKeyEnv`。验证：mock ctx 单测覆盖「命中」「provider 不在可配置目录」「下钻路径不存在」；真机对照 `codemaker` 的 `http://127.0.0.1:15721/v1`。
+- [x] 5.1 读默认模型选择：`ctx.get('agentDefaultModel')` 懒取 + `currentSelection()`（同步方法）。验证：mock ctx 单测；真机对照 `settings.yaml` 的 `provider: acme` / `model: example-small`。
+- [x] 5.2 读路由端点：`ctx.get('llm').listConfigurableProviders()` → `ctx.get('settings').get(settingsNs)` 按 `settingsPath` 下钻取 `baseURL` / `apiKeyEnv`。验证：mock ctx 单测覆盖「命中」「provider 不在可配置目录」「下钻路径不存在」；真机对照 `acme` 的 `http://127.0.0.1:15721/v1`。
 - [x] 5.3 凭据解析与不回传：`ctx.get('credentials').resolve(ref)` 得到 `{value, source}`；`/dsh-model` 与 `/state` 只回 `{hasValue, length, source}`。验证：单测断言响应序列化结果中**不含**密钥明文；`useDshKey` 路径断言落盘值等于 resolve 结果。
 
 ## 6. 宿主半：冲突键清理

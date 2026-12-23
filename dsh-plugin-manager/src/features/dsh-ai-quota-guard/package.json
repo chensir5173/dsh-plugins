@@ -1,0 +1,26 @@
+{
+  "name": "dsh-ai-quota-guard",
+  "version": "0.1.0",
+  "description": "AI 月度额度守护：只读采集已授权数据源，按预算与工作日历判定风险，并做去重提醒、刷新退避与宿主路由。",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "quota",
+    "budget",
+    "alert"
+  ],
+  "files": [
+    "src/"
+  ],
+  "engines": {
+    "node": ">=20",
+    "dsh": "^0.2.0-rc.1 || ^0.3.0-rc.2"
+  },
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  }
+}

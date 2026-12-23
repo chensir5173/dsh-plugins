@@ -1,0 +1,14 @@
+# Synthetic legacy profile patch used by tests. No real profile data.
+- insert:
+    - id: notify-hub
+      name: dsh-notify-hub
+      config:
+        enabled: true
+        seeded: true
+    - id: esc-rewind
+      name: dsh-esc-rewind
+- id: esc-rewind
+  disabled: true
+- insert:
+    - id: some-official-row
+      name: "@deepseek-ai/other"

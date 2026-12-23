@@ -83,12 +83,19 @@ function baseConfig() {
   return { enabled: true, seeded: true, rules: [JSON.parse(JSON.stringify(baseRule))] }
 }
 
-const settingsState = { value: baseConfig(), calls: [] }
+const settingsState = { value: baseConfig(), calls: [], revision: 'sha256:rev1', forceConflict: false }
 
 /** Each test starts from the same stored config (writes mutate the stub). */
 function resetSettings() {
   settingsState.value = baseConfig()
   settingsState.calls.length = 0
+  settingsState.revision = 'sha256:rev1'
+  settingsState.forceConflict = false
+}
+function nextRevision() {
+  const n = Number(String(settingsState.revision || '').replace(/^.*:/, '').replace(/[^0-9]/g, '')) || 0
+  settingsState.revision = 'sha256:rev' + (n + 1)
+  return settingsState.revision
 }
 const settingsStub = {
   async describe() {
@@ -97,31 +104,46 @@ const settingsStub = {
   /** 忠实于核心 mergeLayers：普通对象逐键深合并（所以写 {} 删不掉任何键） */
   async update(ns, patch, revision) {
     settingsState.calls.push({ ns, patch, revision, verb: 'update' })
+    if (settingsState.forceConflict) {
+      return { ok: false, error: { code: 'revision-conflict', message: 'revision-conflict' } }
+    }
+    if (revision !== settingsState.revision) {
+      return { ok: false, error: { code: 'revision-conflict', message: 'revision-conflict' } }
+    }
     settingsState.value = deepMerge(settingsState.value, patch)
-    return { ok: true, value: { revision: 8 } }
+    return { ok: true, value: { revision: nextRevision() } }
   },
   /** 整段替换用户层（删键的唯一办法） */
   async replace(ns, section, revision) {
     settingsState.calls.push({ ns, section, revision, verb: 'replace' })
+    if (settingsState.forceConflict) {
+      return { ok: false, error: { code: 'revision-conflict', message: 'revision-conflict' } }
+    }
+    if (revision !== settingsState.revision) {
+      return { ok: false, error: { code: 'revision-conflict', message: 'revision-conflict' } }
+    }
     settingsState.value = JSON.parse(JSON.stringify(section))
-    return { ok: true, value: { revision: 9 } }
+    return { ok: true, value: { revision: nextRevision() } }
   },
 }
 
 // --- fetch stub --------------------------------------------------------------
 
 function statusPayload() {
+  const view = redactForStatus(settingsState.value)
   return {
     plugin: PKG_ID,
     pluginDir: '/repo/dsh-notify-hub',
     platform: 'darwin',
     settings: { ready: true, error: null, namespace: NS },
+    revision: settingsState.revision,
     config: {
       enabled: settingsState.value.enabled,
       seeded: settingsState.value.seeded,
-      env: settingsState.value.env || {},
-      rules: settingsState.value.rules.map(redactForStatus),
+      env: view.env,
+      rules: view.rules,
       count: settingsState.value.rules.length,
+      unmigratedSecrets: view.unmigrated,
     },
     sampleRule: {
       id: 'sample-notify',
@@ -149,11 +171,40 @@ function statusPayload() {
 }
 
 /** 与 host 的 redactRule 一致：/status 永远不回显授权码，只给 passConfigured 标记。 */
-function redactForStatus(rule) {
-  if (!rule || rule.channel !== 'email' || !rule.email) return rule
-  return Object.assign({}, rule, {
-    email: Object.assign({}, rule.email, { pass: '', passConfigured: Boolean(rule.email.pass) }),
+const isRef = (v) => typeof v === 'string' && /^credential:NOTIFY_HUB_[A-Za-z0-9_]+$/.test(v)
+
+/**
+ * Mirror of host `redactConfigForView` (A06): migrated references are safe to
+ * return (names only); empty values stay empty; legacy plaintext never leaves
+ * the host and flips `unmigratedSecrets`.
+ */
+function redactForStatus(cfg) {
+  let unmigrated = false
+  const env = {}
+  for (const k of Object.keys((cfg && cfg.env) || {})) {
+    const v = cfg.env[k]
+    if (v === '') env[k] = ''
+    else if (isRef(v)) env[k] = v
+    else { env[k] = '[redacted]'; unmigrated = true }
+  }
+  const rules = ((cfg && cfg.rules) || []).map((rule) => {
+    const out = JSON.parse(JSON.stringify(rule))
+    out.env = {}
+    for (const k of Object.keys(rule.env || {})) {
+      const v = rule.env[k]
+      if (v === '') out.env[k] = ''
+      else if (isRef(v)) out.env[k] = v
+      else { out.env[k] = '[redacted]'; unmigrated = true }
+    }
+    if (rule.email) {
+      const pass = typeof rule.email.pass === 'string' ? rule.email.pass : ''
+      const passConfigured = Boolean(pass || ((rule.env || {})[rule.email.passEnv] || (cfg.env || {})[rule.email.passEnv]))
+      if (pass && !isRef(pass)) unmigrated = true
+      out.email = Object.assign({}, out.email, { pass: isRef(pass) ? pass : '', passConfigured })
+    }
+    return out
   })
+  return { unmigrated, env, rules }
 }
 
 function historyPayload() {
@@ -382,7 +433,7 @@ function storedEmailRule() {
     precondition: 'any', debounceMs: 0, timeoutMs: 5000, shell: false, env: {},
     email: {
       host: 'smtp.qq.com', port: 465, secure: true, starttls: false,
-      user: 'me@qq.com', pass: 'AUTH123', passEnv: '', from: 'me@qq.com', to: 'me@qq.com',
+      user: 'me@qq.com', pass: 'credential:NOTIFY_HUB_MAIL_PASS', passEnv: '', from: 'me@qq.com', to: 'me@qq.com',
       subject: 'DSH 通知：{reason} · {title}', body: '正文', allowInsecureTls: false,
     },
   }
@@ -547,10 +598,10 @@ test('the global env table saves env through remote.settings', async () => {
   assert.equal(envRowCount(tree, 'global'), 0, '一开始没有行')
   envButton(tree, 'global', 'add').props.onClick()   // + 添加一行
   await settle(1)
-  tree = await fillEnvRow(section, 'global', 0, 'NOTIFY_ACCESS_KEY', 'abc123')
+  tree = await fillEnvRow(section, 'global', 0, 'NOTIFY_ACCESS_KEY', 'credential:NOTIFY_HUB_ENV_NOTIFY_ACCESS_KEY')
   envButton(tree, 'global', 'add').props.onClick()
   await settle(1)
-  tree = await fillEnvRow(section, 'global', 1, 'MAIL_RECEIVER', 'me@corp.netease.com')
+  tree = await fillEnvRow(section, 'global', 1, 'MAIL_RECEIVER', 'credential:NOTIFY_HUB_ENV_MAIL_RECEIVER')
   const save = buttonExact(tree, '保存环境变量')
   assert.ok(save, 'global env save button found')
   save.props.onClick()
@@ -559,8 +610,8 @@ test('the global env table saves env through remote.settings', async () => {
   // 环境变量框是「整份列表」编辑器：删键必须整段替换（update 是深合并，删不掉键）
   assert.equal(settingsState.calls[0].verb, 'replace')
   assert.deepEqual(settingsState.calls[0].section.env, {
-    NOTIFY_ACCESS_KEY: 'abc123',
-    MAIL_RECEIVER: 'me@corp.netease.com',
+    NOTIFY_ACCESS_KEY: 'credential:NOTIFY_HUB_ENV_NOTIFY_ACCESS_KEY',
+    MAIL_RECEIVER: 'credential:NOTIFY_HUB_ENV_MAIL_RECEIVER',
   })
   assert.equal(settingsState.value.rules.length, 1, '同一段里的其它键（rules）原样保留')
 })
@@ -578,16 +629,16 @@ test('a rule carries its own env, overriding the global one at run time', async 
   assert.equal(envRowCount(tree, 'rule'), 0, '规则初始没有环境变量行')
   envButton(tree, 'rule', 'add').props.onClick()
   await settle(1)
-  tree = await fillEnvRow(section, 'rule', 0, 'MAIL_RECEIVER', 'only-me@corp.netease.com')
+  tree = await fillEnvRow(section, 'rule', 0, 'MAIL_RECEIVER', 'credential:NOTIFY_HUB_RULE_MAIL_RECEIVER')
   envButton(tree, 'rule', 'add').props.onClick()
   await settle(1)
-  tree = await fillEnvRow(section, 'rule', 1, 'MAIL_IS_HTML', '1')
+  tree = await fillEnvRow(section, 'rule', 1, 'MAIL_IS_HTML', 'credential:NOTIFY_HUB_RULE_MAIL_IS_HTML')
   buttonExact(tree, '保存').props.onClick()
   await settle()
   assert.equal(settingsState.calls.length, 1)
   assert.deepEqual(settingsState.calls[0].patch.rules[0].env, {
-    MAIL_RECEIVER: 'only-me@corp.netease.com',
-    MAIL_IS_HTML: '1',
+    MAIL_RECEIVER: 'credential:NOTIFY_HUB_RULE_MAIL_RECEIVER',
+    MAIL_IS_HTML: 'credential:NOTIFY_HUB_RULE_MAIL_IS_HTML',
   })
 })
 
@@ -613,10 +664,10 @@ test('a row without a name blocks saving, NOTIFY_HUB_* only warns', async () => 
   tree = await renderOnce(section)
   assert.match(textOf(tree), /变量名不能为空/, 'the reason is shown to the user')
 
-  tree = await fillEnvRow(section, 'rule', 0, 'NOTIFY_HUB_REASON', 'fake')
+  tree = await fillEnvRow(section, 'rule', 0, 'NOTIFY_HUB_REASON', 'credential:NOTIFY_HUB_FAKE')
   envButton(tree, 'rule', 'add').props.onClick()
   await settle(1)
-  tree = await fillEnvRow(section, 'rule', 1, 'MAIL_RECEIVER', 'me@corp.netease.com')
+  tree = await fillEnvRow(section, 'rule', 1, 'MAIL_RECEIVER', 'credential:NOTIFY_HUB_ENV_MAIL_RECEIVER')
   buttonExact(tree, '保存').props.onClick()
   await settle()
   assert.equal(settingsState.calls.length, 1, 'a contract key warns but still saves')
@@ -626,7 +677,7 @@ test('a row without a name blocks saving, NOTIFY_HUB_* only warns', async () => 
 
 test('test-run sends the rule env plus the unsaved global env', async () => {
   resetSettings()
-  settingsState.value = Object.assign({}, settingsState.value, { env: { NOTIFY_ACCESS_KEY: 'global-key' } })
+  settingsState.value = Object.assign({}, settingsState.value, { env: { NOTIFY_ACCESS_KEY: 'credential:NOTIFY_HUB_ENV_NOTIFY_ACCESS_KEY' } })
   fetchCalls.length = 0
   const section = mountSection()
   fresh()
@@ -638,7 +689,7 @@ test('test-run sends the rule env plus the unsaved global env', async () => {
   const call = fetchCalls.find((c) => c.url === '/__notify-hub/test-run')
   assert.ok(call, 'test-run endpoint called')
   const body = JSON.parse(call.opts.body)
-  assert.deepEqual(body.env, { NOTIFY_ACCESS_KEY: 'global-key' }, 'the global env rides along')
+  assert.deepEqual(body.env, { NOTIFY_ACCESS_KEY: 'credential:NOTIFY_HUB_ENV_NOTIFY_ACCESS_KEY' }, 'the global env rides along (reference only, never a secret)')
   assert.deepEqual(body.rule.env, {}, 'the fixture rule has no env of its own')
 })
 
@@ -742,7 +793,7 @@ test('an email rule renders the SMTP form and saves channel=email', async () => 
   await fill('名称', '邮件通知')
   await fill('SMTP 服务器', 'smtp.qq.com')
   await fill('收件人', 'me@qq.com')
-  await fill('授权码 / 密码', 'AUTH123')
+  await fill('授权码 / 密码', 'credential:NOTIFY_HUB_MAIL_PASS')
 
   tree = await renderOnce(section)
   buttonExact(tree, '保存').props.onClick()
@@ -755,7 +806,7 @@ test('an email rule renders the SMTP form and saves channel=email', async () => 
   assert.ok(saved, 'the saved rule carries channel=email')
   assert.equal(saved.email.host, 'smtp.qq.com')
   assert.equal(saved.email.to, 'me@qq.com')
-  assert.equal(saved.email.pass, 'AUTH123', 'the authorization code is stored exactly as typed')
+  assert.equal(saved.email.pass, 'credential:NOTIFY_HUB_MAIL_PASS', 'only the credential reference is stored')
 })
 
 test('testing an email rule posts to /test-email and refills the redacted code', async () => {
@@ -777,8 +828,8 @@ test('testing an email rule posts to /test-email and refills the redacted code',
   assert.ok(post, 'the test goes to /test-email, never /test-run')
   const body = JSON.parse(post.opts.body)
   assert.equal(body.rule.channel, 'email')
-  // /status 只给 passConfigured，明文必须从 settings 回填，否则真发信会「授权码没有来源」
-  assert.equal(body.rule.email.pass, 'AUTH123', 'the redacted authorization code is refilled from settings')
+  // A06：/status 原样返回引用（只是名字）；测试发信带到宿主再解析，浏览器不经手明文
+  assert.equal(body.rule.email.pass, 'credential:NOTIFY_HUB_MAIL_PASS', 'the reference is carried to the host, which resolves it')
   tree = await renderOnce(section)
   assert.match(textOf(tree), /已投递至 me@qq.com/)
 })
@@ -838,7 +889,7 @@ test('the trigger path reports where it stopped (diag counters)', async () => {
 test('clearing the global env really removes the keys (update would merge them back)', async () => {
   resetSettings()
   settingsState.value = Object.assign(baseConfig(), {
-    env: { NOTIFY_ACCESS_KEY: 'old-key', MAIL_RECEIVER: 'old@corp.netease.com' },
+    env: { NOTIFY_ACCESS_KEY: 'credential:NOTIFY_HUB_ENV_NOTIFY_ACCESS_KEY', MAIL_RECEIVER: 'credential:NOTIFY_HUB_ENV_MAIL_RECEIVER' },
   })
   const section = mountSection()
   fresh()
@@ -865,6 +916,181 @@ test('clearing the global env really removes the keys (update would merge them b
   await settle(6)
   tree = await renderOnce(section)
   assert.equal(envRowCount(tree, 'global'), 0, '保存后表格里没有残留行')
+})
+
+// --- A05 rework: optimistic concurrency + own-namespace references ----------
+
+test('A05: every config write carries the revision read from /status (and the next save uses the new one)', async () => {
+  resetSettings()
+  const section = mountSection()
+  fresh()
+  section()
+  await settle()
+  let tree = await renderOnce(section)
+  envButton(tree, 'global', 'add').props.onClick()
+  await settle(1)
+  tree = await fillEnvRow(section, 'global', 0, 'FIRST_KEY', 'credential:NOTIFY_HUB_FIRST_KEY')
+  buttonExact(tree, '保存环境变量').props.onClick()
+  await settle(4)
+  assert.equal(settingsState.calls.length, 1, 'first save wrote once')
+  assert.equal(settingsState.calls[0].verb, 'replace')
+  assert.equal(settingsState.calls[0].revision, 'sha256:rev1', 'revision comes from the /status that was read')
+  assert.equal(settingsState.revision, 'sha256:rev2', 'stub advanced the revision after the write')
+  // a second save re-reads /status (loadStatus) and must send the NEW revision
+  tree = await renderOnce(section)
+  envButton(tree, 'global', 'add').props.onClick()
+  await settle(1)
+  tree = await fillEnvRow(section, 'global', 1, 'SECOND_KEY', 'credential:NOTIFY_HUB_SECOND_KEY')
+  buttonExact(tree, '保存环境变量').props.onClick()
+  await settle(4)
+  assert.equal(settingsState.calls.length, 2, 'second save wrote once')
+  assert.equal(settingsState.calls[1].revision, 'sha256:rev2', 'second write carries the refreshed revision, never undefined/stale')
+  assert.equal(settingsState.value.env.SECOND_KEY, 'credential:NOTIFY_HUB_SECOND_KEY')
+})
+
+test('A05: a missing revision blocks every write and leaves the stored config untouched', async () => {
+  resetSettings()
+  settingsState.revision = null
+  const section = mountSection()
+  fresh()
+  section()
+  await settle()
+  let tree = await renderOnce(section)
+  envButton(tree, 'global', 'add').props.onClick()
+  await settle(1)
+  tree = await fillEnvRow(section, 'global', 0, 'NO_REV_KEY', 'credential:NOTIFY_HUB_NO_REV_KEY')
+  buttonExact(tree, '保存环境变量').props.onClick()
+  await settle(3)
+  assert.equal(settingsState.calls.length, 0, 'no write may go out without a revision')
+  tree = await renderOnce(section)
+  assert.match(textOf(tree), /修订号/, 'the notice explains the missing revision')
+  assert.deepEqual(settingsState.value, baseConfig(), 'stored config untouched')
+})
+
+test('A05: a revision conflict fails visibly, never silently overwrites', async () => {
+  resetSettings()
+  settingsState.forceConflict = true
+  const section = mountSection()
+  fresh()
+  section()
+  await settle()
+  let tree = await renderOnce(section)
+  envButton(tree, 'global', 'add').props.onClick()
+  await settle(1)
+  tree = await fillEnvRow(section, 'global', 0, 'CONFLICT_KEY', 'credential:NOTIFY_HUB_CONFLICT_KEY')
+  buttonExact(tree, '保存环境变量').props.onClick()
+  await settle(4)
+  assert.equal(settingsState.calls.length, 1, 'the write was attempted with a revision')
+  assert.equal(settingsState.calls[0].revision, 'sha256:rev1')
+  assert.deepEqual(settingsState.value, baseConfig(), 'conflicting write changed nothing')
+  tree = await renderOnce(section)
+  assert.match(textOf(tree), /其他窗口|revision-conflict/, 'user sees that the config changed elsewhere')
+})
+
+test('A05: references from another namespace (or bare names) are refused client-side before any write', async () => {
+  resetSettings()
+  const section = mountSection()
+  fresh()
+  section()
+  await settle()
+  let first = true
+  for (const bad of ['credential:OPENAI_API_KEY', 'credential:_X1', 'credential:NOTIFY_HUB_', 'credential:NOTIFY_HUB_BAD-NAME', 'plain-secret-value']) {
+    let tree = await renderOnce(section)
+    if (first) {
+      envButton(tree, 'global', 'add').props.onClick()
+      await settle(1)
+      tree = await renderOnce(section)
+      first = false
+    }
+    const row = envRowCount(tree, 'global') - 1
+    assert.ok(row >= 0, 'a row exists for ' + bad)
+    tree = await fillEnvRow(section, 'global', row, 'FOREIGN_KEY', bad)
+    buttonExact(tree, '保存环境变量').props.onClick()
+    await settle(3)
+    assert.equal(settingsState.calls.length, 0, bad + ' must not reach settings')
+    tree = await renderOnce(section)
+    assert.match(textOf(tree), /凭据引用/, bad + ' shows a credential-reference notice')
+    // overwrite the value cell with the next bad value; a refused save leaves the row in place
+    const valueInput = envCell(tree, 'global', 'value', row)
+    valueInput.props.onChange({ target: { value: '' } })
+    await settle(1)
+  }
+  assert.ok(!JSON.stringify(fetchCalls).includes('credential:OPENAI_API_KEY'), 'foreign reference never crosses the wire')
+  assert.ok(!JSON.stringify(fetchCalls).includes('plain-secret-value'), 'plaintext never crosses the wire')
+  assert.deepEqual(settingsState.value, baseConfig())
+})
+
+// --- A06: sensitive values never enter the browser as plaintext ------------
+
+test('A06: a typed plaintext env value is refused before any write and not echoed in the notice', async () => {
+  resetSettings()
+  const section = mountSection()
+  fresh()
+  section()
+  await settle()
+  let tree = await renderOnce(section)
+  envButton(tree, 'global', 'add').props.onClick()
+  await settle(1)
+  tree = await fillEnvRow(section, 'global', 0, 'API_KEY', 'PLAINTEXT_SECRET_client_1')
+  buttonExact(tree, '保存环境变量').props.onClick()
+  await settle(3)
+  assert.equal(settingsState.calls.length, 0, 'no settings write when a sensitive value is not a credential reference')
+  tree = await renderOnce(section)
+  assert.match(textOf(tree), /凭据引用/)
+  assert.deepEqual(settingsState.calls, [], 'nothing was sent to settings')
+  assert.ok(!JSON.stringify(fetchCalls).includes('PLAINTEXT_SECRET_client_1'), 'the secret is never put on a URL/body')
+  assert.match(JSON.stringify(fetchCalls.filter((c) => c.url === '/__notify-hub/status')), /"ok":true|status/)
+})
+
+test('A06: legacy plaintext config is shown as placeholder, flagged, and whole-section saves are blocked leaving originals intact', async () => {
+  resetSettings()
+  settingsState.value = {
+    enabled: true, seeded: true,
+    env: { API_KEY: 'PLAINTEXT_SECRET_legacy_A' },
+    rules: [storedEmailRule()],
+  }
+  settingsState.value.rules[0].email.pass = 'PLAINTEXT_SECRET_legacy_B'
+  const section = mountSection()
+  fresh()
+  section()
+  await settle()
+  let tree = await renderOnce(section)
+  const shown = textOf(tree)
+  assert.equal(String(envCell(tree, 'global', 'value', 0).props.value), '[redacted]', 'browser gets only the fixed placeholder')
+  assert.ok(!shown.includes('PLAINTEXT_SECRET_legacy_A'), 'no env plaintext in the rendered tree')
+  assert.ok(!shown.includes('PLAINTEXT_SECRET_legacy_B'), 'no email plaintext in the rendered tree')
+  assert.ok(!JSON.stringify(fetchCalls).includes('PLAINTEXT_SECRET_legacy'), 'no plaintext crossed the wire from the host view')
+  // try to save the env section: must be blocked because the stored legacy secret cannot be round-tripped
+  envButton(tree, 'global', 'add').props.onClick()
+  await settle(1)
+  tree = await fillEnvRow(section, 'global', 1, 'NEW_KEY', 'credential:NOTIFY_HUB_NEW_KEY')
+  buttonExact(tree, '保存环境变量').props.onClick()
+  await settle(3)
+  assert.equal(settingsState.calls.length, 0, 'a legacy plaintext config blocks section replace')
+  tree = await renderOnce(section)
+  assert.match(textOf(tree), /未迁移/)
+  assert.equal(settingsState.value.env.API_KEY, 'PLAINTEXT_SECRET_legacy_A', 'original env plaintext untouched')
+  assert.equal(settingsState.value.rules[0].email.pass, 'PLAINTEXT_SECRET_legacy_B', 'original stored code untouched')
+})
+
+test('A06: testing a legacy email rule sends no plaintext — the host merges it back by rule id', async () => {
+  resetSettings()
+  settingsState.value = { enabled: true, seeded: true, env: {}, rules: [storedEmailRule()] }
+  settingsState.value.rules[0].email.pass = 'PLAINTEXT_SECRET_legacy_C'
+  fetchCalls.length = 0
+  const section = mountSection()
+  fresh()
+  section()
+  await settle()
+  let tree = await renderOnce(section)
+  buttonByText(tree, '发送测试邮件').props.onClick()
+  await settle(6)
+  const post = fetchCalls.find((c) => c.url === '/__notify-hub/test-email')
+  assert.ok(post, 'test-email called')
+  assert.ok(!post.opts.body.includes('PLAINTEXT_SECRET_legacy_C'), 'legacy plaintext is never echoed in the test request')
+  const body = JSON.parse(post.opts.body)
+  assert.equal(body.rule.email.pass, '', 'empty means "use the stored pass" and the host merges it by id')
+  assert.equal(settingsState.calls.length, 0, 'testing never writes settings')
 })
 
 // --- Part B: host-half safety ------------------------------------------------

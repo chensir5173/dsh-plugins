@@ -50,7 +50,7 @@ v1（cf8a5ad）独立入口+整节接管 → v2（4a89eed 起）跟随视图+自
 
 - `node sub-plugins/dsh-session-time-bucket/test/bundle.test.mjs` → **18/18**（新增 3 条：未命名文案匹配、gap 语义、端到端「组头标签不重复」）。
 - 红绿：把 `visibleRowTitle` 的 untitled 分支删掉 + `planBuckets` 恢复断段，同一套件 **15/18**，红的正是那 3 条新用例。
-- 该 profile（`desktop`）装的是**符号链接**（`C:\Users\chenjunhao04\.dsh\profiles\desktop\node_modules\dsh-plugin-manager` → 本仓库根），所以改完源码**刷新页面**即生效，无需重新安装（git 快照装法才需要 `dsh plugin update`）。
+- 该 profile（`desktop`）装的是**符号链接**（`C:\Users\dev\.dsh\profiles\desktop\node_modules\dsh-plugin-manager` → 本仓库根），所以改完源码**刷新页面**即生效，无需重新安装（git 快照装法才需要 `dsh plugin update`）。
 
 **可复用教训**
 

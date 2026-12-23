@@ -892,13 +892,17 @@ test('client: settings helpers normalize provider/model/effort and clamp writes'
   assert.deepEqual(read.settings, { provider: 'ark', model: 'doubao-pro', thinking: true, reasoningEffort: 'xhigh', maxOutputTokens: 900 })
 
   const written = await hooks.saveSettings(settings, { provider: ' ark ', model: ' doubao-pro ', thinking: false, reasoningEffort: 'xhigh', maxOutputTokens: 99999 })
-  assert.deepEqual(written, { provider: 'ark', model: 'doubao-pro', thinking: true, reasoningEffort: 'xhigh', maxOutputTokens: 8192 })
+  assert.deepEqual(written, { thinking: true, reasoningEffort: 'xhigh', maxOutputTokens: 8192, provider: 'ark', model: 'doubao-pro' })
   assert.equal(seen.length, 1)
   assert.equal(seen[0].ns, 'session-title-regenerate')
-  assert.deepEqual(seen[0].payload, { provider: 'ark', model: 'doubao-pro', thinking: true, reasoningEffort: 'xhigh', maxOutputTokens: 8192 })
+  assert.deepEqual(seen[0].payload, { thinking: true, reasoningEffort: 'xhigh', maxOutputTokens: 8192, provider: 'ark', model: 'doubao-pro' })
 
+  // "follow the session default": optional provider/model are omitted (the
+  // profile schema requires non-empty strings when the keys are present).
   const reset = await hooks.saveSettings(settings, { provider: '', model: '', reasoningEffort: 'off', maxOutputTokens: 512 })
-  assert.deepEqual(reset, { provider: '', model: '', thinking: false, reasoningEffort: 'off', maxOutputTokens: 512 })
+  assert.deepEqual(reset, { thinking: false, reasoningEffort: 'off', maxOutputTokens: 512 })
+  assert.equal('provider' in seen[1].payload, false)
+  assert.equal('model' in seen[1].payload, false)
 
   await assert.rejects(() => hooks.readSettings(null), /settings-unavailable/)
   await assert.rejects(() => hooks.readSettings({}), /settings-unavailable/)

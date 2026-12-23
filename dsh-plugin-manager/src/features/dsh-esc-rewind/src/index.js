@@ -988,22 +988,26 @@ function apply(ctx, config) {
   // installSection path below stays authoritative.
   const entryConfig = (config && typeof config === 'object' && !Array.isArray(config)) ? config : null
   const settings = typeof ctx.get === 'function' ? ctx.get('settings') : null
-  const sectionCapable = !!(settings && typeof settings.installSection === 'function')
-  if (entryConfig && !sectionCapable) {
+  if (entryConfig) {
+    // A07 single source: whenever the entry config is present (0.2.0+ loader, or
+    // the manager's config store feeding the wrapped apply), it is the only
+    // source of the delete-mode switch. A legacy settings service that still
+    // exposes installSection must not register a second, competing namespace.
     HOST_DIAG.entryConfig = entryConfig
     HOST_DIAG.settingsValue = entryConfig[SETTINGS_FIELD] === true
     HOST_DIAG.settingsSectionRegistered = true
     HOST_DIAG.settingsSectionError = null
     HOST_DIAG.settingsSource = 'entry-config'
-  }
-  if (settings !== undefined) {
-    installSettingsSection(ctx, settings)
   } else {
-    try {
-      ctx.inject(['settings'], (sub) => {
-        installSettingsSection(ctx, sub && sub.settings ? sub.settings : sub)
-      })
-    } catch { /* no settings service: switch stays default (archive) */ }
+    if (settings !== undefined) {
+      installSettingsSection(ctx, settings)
+    } else {
+      try {
+        ctx.inject(['settings'], (sub) => {
+          installSettingsSection(ctx, sub && sub.settings ? sub.settings : sub)
+        })
+      } catch { /* no settings service: switch stays default (archive) */ }
+    }
   }
 
   // HTTP delete endpoint (optional): register when a web surface appears.

@@ -66,8 +66,8 @@
 
 #### Scenario: 显示名升序
 
-- **WHEN** 用户段模型为 `[GPT 6 Astra, Claude Haiku 5.5, Qwen 3.8 Flash]`
-- **THEN** 排序结果为 `[Claude Haiku 5.5, GPT 6 Astra, Qwen 3.8 Flash]`
+- **WHEN** 用户段模型为 `[Example Large, Claude Haiku 5.5, Qwen 3.8 Flash]`
+- **THEN** 排序结果为 `[Claude Haiku 5.5, Example Large, Qwen 3.8 Flash]`
 
 #### Scenario: 数字感知
 

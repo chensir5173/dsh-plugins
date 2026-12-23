@@ -171,8 +171,8 @@ window.__ModuleLoader__.load({
 
     /**
      * 只保留真正带模型的提供方；空数组、没有模型数组的条目不再占位置。
-     * @param {object|null} status GET /status 的响应，例 { providers: [{ provider: 'codemaker', count: 53 }, { provider: 'openai', count: 0 }] }
-     * @returns {Array<object>} 例 [{ provider: 'codemaker', count: 53 }]
+     * @param {object|null} status GET /status 的响应，例 { providers: [{ provider: 'acme', count: 53 }, { provider: 'openai', count: 0 }] }
+     * @returns {Array<object>} 例 [{ provider: 'acme', count: 53 }]
      */
     function visibleProviders(status) {
       if (!status || !Array.isArray(status.providers)) return []

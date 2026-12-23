@@ -15,9 +15,9 @@
 | `create_profile` 整体重写文件 | `config_path.write_text(render_config(config))` | `profile_manager.py:421` |
 
 推论：**只有「外层没有同名键」时，profile 的写入才可能存活**。实测当前三层取值不一致：
-- `HKCU\Environment`：`HINDSIGHT_API_LLM_MODEL=deepseek-flash`、`HINDSIGHT_API_LLM_API_KEY=<17 chars>`（`PROVIDER` 未设）
+- `HKCU\Environment`：`HINDSIGHT_API_LLM_MODEL=example-small`、`HINDSIGHT_API_LLM_API_KEY=<17 chars>`（`PROVIDER` 未设）
 - DSH 宿进程序程 `process.env`：`HINDSIGHT_API_LLM_MODEL=deepseek-v4-flash`（**与 HKCU 不同值**，且已确认不是官方插件所写——`daemon-start.js:693/723` 只读入参）
-- profile `.env`：`HINDSIGHT_API_LLM_MODEL=deepseek-flash`、`..._PROVIDER=deepseek`、`..._BASE_URL=http://127.0.0.1:15721/v1`、`..._API_KEY=codemaker-managed`、`HINDSIGHT_API_PORT=9077`、`HF_ENDPOINT=https://hf-mirror.com`
+- profile `.env`：`HINDSIGHT_API_LLM_MODEL=example-small`、`..._PROVIDER=deepseek`、`..._BASE_URL=http://127.0.0.1:15721/v1`、`..._API_KEY=acme-managed`、`HINDSIGHT_API_PORT=9077`、`HF_ENDPOINT=https://hf-mirror.com`
 
 ### 外部系统：官方 CLI 与守护进程
 
@@ -35,7 +35,7 @@
 | 解析后的明文密钥 | `ctx.get('credentials').resolve(ref)` → `{value, source}` | 客户端半**无** credentials remote 面 |
 | 注册 HTTP | `ctx.webServer.register({kind, path, handler})` | 只在 web 形态存在；handler 自持 `ServerResponse` |
 
-当前本机值：DSH 默认 `provider: codemaker` / `model: deepseek-flash`（`~/.dsh/settings.yaml:3-5`），`codemaker` 路由 `baseURL: http://127.0.0.1:15721/v1`、`apiKeyEnv: CODEMAKER_API_KEY`（`settings.yaml:79-82`）。
+当前本机值：DSH 默认 `provider: acme` / `model: example-small`（`~/.dsh/settings.yaml:3-5`），`acme` 路由 `baseURL: http://127.0.0.1:15721/v1`、`apiKeyEnv: ACME_API_KEY`（`settings.yaml:79-82`）。
 
 ### 仓库约束
 
@@ -93,7 +93,7 @@ uv run --directory "<embedPackagePath>" hindsight-embed daemon --profile <daemon
 
 `Remove-Item Env:` 只影响当前 PowerShell 会话（及其子进程），正好抵消「外层变量赢过 profile」；对来自 HKCU 的键也有效，因为每个新会话会从 HKCU 再继承。
 
-**为什么保留净化**：不 spawn ≠ 不用管环境。用户若在带 `HINDSIGHT_API_LLM_MODEL=deepseek-v4-flash` 的会话里重启，那条值会经 `cli.py:115` → `_register_profile` 把面板刚存的 `deepseek-flash` 冲掉。给一条自带净化的命令，比让用户自己拼更接近「保存能生效」这个目标。
+**为什么保留净化**：不 spawn ≠ 不用管环境。用户若在带 `HINDSIGHT_API_LLM_MODEL=deepseek-v4-flash` 的会话里重启，那条值会经 `cli.py:115` → `_register_profile` 把面板刚存的 `example-small` 冲掉。给一条自带净化的命令，比让用户自己拼更接近「保存能生效」这个目标。
 
 **代价**：插件无法**保证**用户真的用它给的命令（这是必然的边界，在面板上说明）。
 
@@ -108,7 +108,7 @@ uv run --directory "<embedPackagePath>" hindsight-embed daemon --profile <daemon
 
 ②④ 都依赖「守护进程在跑」；不在跑时一律标未知，**不拿历史值充当现状**。
 
-**为什么最终不是单一时序判据（2026-09-13 真机实测后改，已同步 spec 需求 9）**：上游守护进程的启动路径**自己会回写这个文件**（`_register_profile()` → `create_profile()` 整体重写），所以文件 mtime 经常落在进程启动**之后**。本机实测：文件 `18:56:29`、进程 `18:55:46`，而两者的 provider / model / 端点**完全一致**（`deepseek / deepseek-flash / …15721/v1`）。只按时间判定，面板会对一个完全健康的配置长期误报「尚未生效」；改成「与进程实际读到的值比对」后，同一台机器正确给出 `applied: true, reason: 'consistent'`。时序关系保留为**佐证**（`rewrittenAfterStart`），结论里注明「文件在进程启动后被重写过（可能只是启动路径把同值写回）」。
+**为什么最终不是单一时序判据（2026-09-13 真机实测后改，已同步 spec 需求 9）**：上游守护进程的启动路径**自己会回写这个文件**（`_register_profile()` → `create_profile()` 整体重写），所以文件 mtime 经常落在进程启动**之后**。本机实测：文件 `18:56:29`、进程 `18:55:46`，而两者的 provider / model / 端点**完全一致**（`deepseek / example-small / …15721/v1`）。只按时间判定，面板会对一个完全健康的配置长期误报「尚未生效」；改成「与进程实际读到的值比对」后，同一台机器正确给出 `applied: true, reason: 'consistent'`。时序关系保留为**佐证**（`rewrittenAfterStart`），结论里注明「文件在进程启动后被重写过（可能只是启动路径把同值写回）」。
 
 **实测这一条是被真机推翻的**：规格初稿把时序判据写成 MUST，实现完成后用真依赖跑 `collectState()` 才发现它在健康系统上误报——这正是「先写规格再实现」要抓的那类问题，故按用户确认就地修订规格。
 

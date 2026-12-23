@@ -181,10 +181,10 @@ function emptyTotals() {
 
 /**
  * 检查单个 provider 的模型目录状态（只读，不写入）。
- * @param {object} entry listConfigurableProviders() 的一项，例 { provider: 'codemaker', settingsNs: 'llm-pi-ai', settingsPath: ['providers','codemaker'] }
+ * @param {object} entry listConfigurableProviders() 的一项，例 { provider: 'acme', settingsNs: 'llm-pi-ai', settingsPath: ['providers','acme'] }
  * @param {Map<string, object>} byNs 命名空间视图表，例 new Map([['llm-pi-ai', { user, value, revision }]])
  * @param {object} options 排序选项，例 { sortBy: 'name', direction: 'asc', collation: 'zh-CN', includeInherited: false }
- * @returns {object} 例 { provider: 'codemaker', state: 'user', count: 54, pending: true, moved: 41, list, revision: 7 }
+ * @returns {object} 例 { provider: 'acme', state: 'user', count: 54, pending: true, moved: 41, list, revision: 7 }
  */
 function inspectProvider(entry, byNs, options) {
   const provider = typeof entry.provider === 'string' ? entry.provider : String(entry.provider ?? '')
@@ -356,7 +356,7 @@ function classifyError(error) {
  * 执行一次排序：按命名空间分组写入，逐个报告成功 / 失败。
  * @param {object} ctx cordis 上下文，例 { get: (key) => … }
  * @param {object} [optionsInput] 覆盖选项（测试用），例 { direction: 'desc' }
- * @returns {Promise<object>} 例 { ok: true, changed: 1, skipped: null, writes: [{ ns: 'llm-pi-ai', ok: true, providers: ['codemaker'] }] }
+ * @returns {Promise<object>} 例 { ok: true, changed: 1, skipped: null, writes: [{ ns: 'llm-pi-ai', ok: true, providers: ['acme'] }] }
  */
 export async function sortNow(ctx, optionsInput) {
   const plan = await collect(ctx, optionsInput)

@@ -902,11 +902,17 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Effective stored settings observed by this settings controller (used only to
+    // express "follow the session route" as a full replace that drops provider/model;
+    // a partial update can only merge and would keep the old route).
+    const fullSettingsByController = new WeakMap()
+
     async function readSettings(settings) {
       if (!settings || typeof settings.describe !== 'function') throw new Error('settings-unavailable')
       const view = unwrapResult(await settings.describe())
       const namespaces = view && Array.isArray(view.namespaces) ? view.namespaces : []
       const row = namespaces.find((entry) => entry && entry.ns === SETTINGS_NS) || null
+      if (row && isPlainObject(row.value)) fullSettingsByController.set(settings, Object.assign({}, row.value))
       return { settings: settingsFromRow(row), row }
     }
 
@@ -917,21 +923,53 @@ window.__ModuleLoader__.load({
       return { groups: providerGroupsOf(value), failures: value && Array.isArray(value.failures) ? value.failures : [] }
     }
 
-    /** 写一次设置：provider/model 留空表示跟随会话；reasoningEffort 非 off 时自动开启 thinking。 */
-    async function saveSettings(settings, patch) {
+    /**
+     * 写一次设置：provider/model 留空表示跟随会话；reasoningEffort 非 off 时自动开启 thinking。
+     * revision 是编辑基线，必须原样作为 settings.update 的第三参交给宿主；
+     * 成功后把宿主返回的新 revision 挂在返回值的不可枚举 __revision 上，供下一次写入使用。
+     */
+    async function saveSettings(settings, patch, revision) {
       if (!settings || typeof settings.update !== 'function') throw new Error('settings-unavailable')
       const source = isPlainObject(patch) ? patch : {}
       const provider = typeof source.provider === 'string' ? source.provider.trim() : ''
       const model = typeof source.model === 'string' ? source.model.trim() : ''
       const effort = normalizeEffortId(source.reasoningEffort)
+      // provider/model are optional in the profile schema and must be non-empty
+      // when present; "follow the session default" is expressed by omitting them.
       const payload = {
-        provider,
-        model,
         thinking: effort !== 'off',
         reasoningEffort: effort,
         maxOutputTokens: clampInt(source.maxOutputTokens, MAX_OUTPUT_TOKENS_MIN, MAX_OUTPUT_TOKENS_MAX, SETTINGS_DEFAULTS.maxOutputTokens),
       }
-      unwrapResult(await settings.update(SETTINGS_NS, payload, undefined))
+      if (provider.length > 0) payload.provider = provider
+      if (model.length > 0) payload.model = model
+      const snapshot = fullSettingsByController.get(settings)
+      const clearProvider = provider.length === 0 && snapshot !== undefined && typeof snapshot.provider === 'string' && snapshot.provider.length > 0
+      const clearModel = model.length === 0 && snapshot !== undefined && typeof snapshot.model === 'string' && snapshot.model.length > 0
+      let result
+      if ((clearProvider || clearModel) && typeof settings.replace === 'function') {
+        // A partial update merges and cannot remove a stored key. Replacing the whole
+        // section with the last observed effective values (edit baseline = revision)
+        // clears provider/model without touching the other stored fields.
+        const next = Object.assign({}, snapshot, {
+          thinking: payload.thinking,
+          reasoningEffort: payload.reasoningEffort,
+          maxOutputTokens: payload.maxOutputTokens,
+        })
+        if (provider.length > 0) next.provider = provider
+        else delete next.provider
+        if (model.length > 0) next.model = model
+        else delete next.model
+        for (const key of ['provider', 'model']) if (next[key] === '') delete next[key]
+        result = unwrapResult(await settings.replace(SETTINGS_NS, next, revision))
+      } else {
+        result = unwrapResult(await settings.update(SETTINGS_NS, payload, revision))
+      }
+      if (result && isPlainObject(result.settings)) fullSettingsByController.set(settings, Object.assign({}, result.settings))
+      else if (result && isPlainObject(result.value) && isPlainObject(result.value.settings)) fullSettingsByController.set(settings, Object.assign({}, result.value.settings))
+      else fullSettingsByController.delete(settings)
+      const nextRevision = result && typeof result === 'object' && typeof result.revision === 'string' ? result.revision : undefined
+      if (nextRevision !== undefined) Object.defineProperty(payload, '__revision', { value: nextRevision, enumerable: false, configurable: true })
       return payload
     }
 
@@ -958,6 +996,7 @@ window.__ModuleLoader__.load({
       const [failure, setFailure] = useState(null)
       const [baseline, setBaseline] = useState(null)
       const settingsRef = useRef(undefined)
+      const revisionRef = useRef(undefined)
 
       const settingsOf = () => {
         if (settingsRef.current === undefined) settingsRef.current = readRemoteSettings(__ctx)
@@ -970,6 +1009,7 @@ window.__ModuleLoader__.load({
         setFailure(null)
         try {
           const result = await readSettings(settingsOf())
+          revisionRef.current = result.row && typeof result.row.revision === 'string' ? result.row.revision : undefined
           setDraft(result.settings)
           setBaseline(result.settings)
           setNotice(null)
@@ -999,7 +1039,8 @@ window.__ModuleLoader__.load({
         setNotice(null)
         setFailure(null)
         try {
-          const saved = await saveSettings(settingsOf(), draft)
+          const saved = await saveSettings(settingsOf(), draft, revisionRef.current)
+          if (saved && typeof saved.__revision === 'string') revisionRef.current = saved.__revision
           setDraft(saved)
           setBaseline(saved)
           setNotice(__t('settings.saved'))

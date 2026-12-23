@@ -342,6 +342,146 @@ window.__ModuleLoader__.load({
         : []
     }
 
+    /**
+     * Redacted, read-only configuration view for one built-in feature.
+     * Shows where the effective value comes from, the revision the view was
+     * read at, the redacted effective settings, and offers disk reload plus
+     * whole-record / single-field reset. Writes always carry the revision this
+     * panel actually read; a conflict is surfaced and never retried silently.
+     */
+    function FeatureSettingsPanel(props) {
+      const featureId = props.featureId
+      const [env, setEnv] = useState(null)
+      const [busy, setBusy] = useState(null)
+      const [error, setError] = useState(null)
+      const [notice, setNotice] = useState(null)
+      const [refreshRequired, setRefreshRequired] = useState(false)
+      const load = useCallback(async () => {
+        setBusy('load')
+        try {
+          const res = await fetch(API + '/feature-settings?id=' + encodeURIComponent(featureId), { cache: 'no-store' })
+          const json = await res.json().catch(() => null)
+          if (!res.ok || !json || json.ok !== true) {
+            const e = json && json.error
+            throw new Error((e && (e.message || e.code)) || ('HTTP ' + res.status))
+          }
+          const value = json.value || null
+          setEnv(value)
+          setRefreshRequired(!!(value && value.refreshRequired === true))
+          setError(null)
+        } catch (e) { setError((e && e.message) || String(e)) }
+        finally { setBusy(null) }
+      }, [featureId])
+      useEffect(() => { load() }, [load])
+      const post = async (action, extra) => {
+        try {
+          const body = Object.assign({ id: featureId, action }, extra || {})
+          const res = await fetch(API + '/feature-settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+          const json = await res.json().catch(() => null)
+          if (!json || typeof json !== 'object') throw new Error('HTTP ' + res.status)
+          return json
+        } catch (e) { setError((e && e.message) || String(e)); return null }
+      }
+      const describe = async () => {
+        const res = await fetch(API + '/feature-settings?id=' + encodeURIComponent(featureId), { cache: 'no-store' })
+        const json = await res.json().catch(() => null)
+        if (!res.ok || !json || json.ok !== true || !json.value) {
+          const e = json && json.error
+          throw new Error((e && (e.message || e.code)) || ('HTTP ' + res.status))
+        }
+        return json.value
+      }
+      const applyResult = async (json, okText) => {
+        if (json && json.ok === true && json.value) {
+          const value = json.value
+          // This panel only ever renders the browser-facing describe view. A
+          // mutation result is an internal envelope, so re-read the redacted
+          // envelope before showing values; notice/refresh come from the action.
+          let view = null
+          try { view = await describe() } catch (e) {
+            setNotice(typeof okText === 'function' ? okText(value) : okText)
+            setRefreshRequired(value.refreshRequired === true)
+            setError('已保存，但重新读取脱敏配置失败：' + ((e && e.message) || String(e)))
+            return false
+          }
+          setEnv(view)
+          setRefreshRequired(value.refreshRequired === true)
+          setError(null)
+          setNotice(typeof okText === 'function' ? okText(value) : okText)
+          return true
+        }
+        const e = (json && json.error) || {}
+        if (json && json.value && typeof json.value === 'object') {
+          try { setEnv(await describe()) } catch { /* keep the last redacted view */ }
+        }
+        if (e.refreshRequired === true) setRefreshRequired(true)
+        setNotice(null)
+        setError((e.code ? '[' + e.code + '] ' : '') + (e.message || 'request failed'))
+        return false
+      }
+      const reload = async () => {
+        setBusy('reload'); setError(null); setNotice(null)
+        try {
+          const json = await post('reload')
+          if (json) await applyResult(json, (v) => v.changed === true ? '已从磁盘重新读取配置' : '配置未变化（已是最新）')
+        } finally { setBusy(null) }
+      }
+      const resetAll = async () => {
+        if (!env) return
+        setBusy('reset'); setError(null); setNotice(null)
+        try {
+          const json = await post('reset', { expectedRevision: env.revision })
+          if (json) await applyResult(json, '已重置为默认值')
+        } finally { setBusy(null) }
+      }
+      const resetField = async (field) => {
+        if (!env) return
+        setBusy('reset:' + field); setError(null); setNotice(null)
+        try {
+          const json = await post('reset', { expectedRevision: env.revision, field })
+          if (json) await applyResult(json, '已重置「' + field + '」为默认值')
+        } finally { setBusy(null) }
+      }
+      const locked = busy !== null
+      const panelBtn = { padding: '3px 9px', borderRadius: 7, border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))', background: 'transparent', color: 'inherit', cursor: locked ? 'not-allowed' : 'pointer', fontSize: 12 }
+      const overridden = env && Array.isArray(env.overriddenKeys) ? env.overriddenKeys : []
+      const values = env ? JSON.stringify(env.settings, null, 2) : ''
+      return React.createElement('div', { 'data-feature-settings': featureId, style: { marginTop: 4, padding: '10px 12px', border: '1px dashed var(--dsw-alias-border-l2, rgba(127,127,127,.35))', borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12, lineHeight: 1.6 } },
+        React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          React.createElement('strong', { style: { fontSize: 13 } }, '配置状态（脱敏）'),
+          React.createElement('span', { style: { flex: 1 } }),
+          React.createElement('button', { type: 'button', 'data-settings-action': 'reload', disabled: locked, onClick: reload, style: panelBtn }, busy === 'reload' ? '重载中…' : '重载'),
+          React.createElement('button', { type: 'button', 'data-settings-action': 'reset', disabled: locked || !env || overridden.length === 0, onClick: resetAll, style: Object.assign({}, panelBtn, (locked || !env || overridden.length === 0) ? { opacity: .45 } : {}) }, busy === 'reset' ? '重置中…' : '重置为默认'),
+        ),
+        error ? React.createElement('div', { role: 'alert', 'data-settings-error': 'true', style: { color: 'var(--dsw-alias-color-danger, #c62828)' } }, '设置请求失败：' + error) : null,
+        notice ? React.createElement('div', { role: 'status', 'data-settings-notice': 'true', style: { color: 'var(--dsw-alias-color-success, #2e7d32)' } }, notice) : null,
+        refreshRequired ? React.createElement('div', { role: 'status', 'data-settings-refresh': 'true', style: { color: 'var(--dsw-alias-color-warning, #b26a00)' } },
+          '配置已变更，需要刷新页面使界面生效。',
+          React.createElement('button', { type: 'button', 'data-settings-action': 'refresh-page', onClick: () => { try { if (typeof location !== 'undefined' && location && typeof location.reload === 'function') location.reload() } catch { /* reload is best-effort */ } }, style: Object.assign({}, panelBtn, { marginLeft: 8 }) }, '刷新页面'),
+        ) : null,
+        !env && !error ? React.createElement('div', null, '读取中…') : null,
+        env ? React.createElement('div', { 'data-settings-summary': 'true', style: { display: 'grid', gridTemplateColumns: 'auto 1fr', columnGap: 10, rowGap: 2 } },
+          React.createElement('span', { style: { opacity: .7 } }, '来源'),
+          React.createElement('span', { 'data-settings-source': env.source || '' }, env.source === 'file' ? '配置文件（' + env.source + '）' : '默认值（' + env.source + '）'),
+          React.createElement('span', { style: { opacity: .7 } }, '修订'),
+          React.createElement('code', { 'data-settings-revision': env.revision || '' }, String(env.revision || '')),
+          React.createElement('span', { style: { opacity: .7 } }, '覆盖项'),
+          React.createElement('span', { 'data-settings-overridden': overridden.join(',') }, overridden.length > 0 ? overridden.join('、') : '无（全部为默认值）'),
+        ) : null,
+        overridden.length > 0 ? React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+          React.createElement('span', { style: { opacity: .7 } }, '单项重置：'),
+          overridden.map((field) => React.createElement('button', {
+            key: field, type: 'button', 'data-settings-reset-field': field, disabled: locked, onClick: () => resetField(field),
+            style: panelBtn,
+          }, busy === 'reset:' + field ? field + ' 重置中…' : '重置 ' + field)),
+        ) : null,
+        env ? React.createElement('div', null,
+          React.createElement('div', { style: { opacity: .7, marginBottom: 2 } }, '当前有效值（脱敏）：'),
+          React.createElement('pre', { 'data-settings-values': 'true', style: { margin: 0, padding: 8, borderRadius: 6, background: 'var(--dsw-alias-bg-secondary, rgba(127,127,127,.08))', overflowX: 'auto', fontSize: 12, lineHeight: 1.5 } }, values),
+        ) : null,
+      )
+    }
+
     /** Built-in feature switches — the manager's own first tab. */
     function BuiltinFeaturesPanel() {
       const [features, setFeatures] = useState([])
@@ -350,6 +490,7 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState(null) // feature id | 'batch-enable' | 'batch-disable'
       const [notice, setNotice] = useState(null)
       const [loaded, setLoaded] = useState(false)
+      const [expanded, setExpanded] = useState({})
       const load = useCallback(async () => {
         try {
           const res = await fetch(API + '/features', { cache: 'no-store' })
@@ -432,26 +573,37 @@ window.__ModuleLoader__.load({
         err ? React.createElement('div', { role: 'alert', style: { color: 'var(--dsw-alias-color-danger, #c62828)' } }, '加载失败：' + err) : null,
         notice ? React.createElement('div', { role: 'status', style: { fontSize: 13, color: notice.type === 'err' ? 'var(--dsw-alias-color-danger, #c62828)' : 'var(--dsw-alias-color-success, #2e7d32)' } }, notice.text) : null,
         !loaded ? React.createElement('div', null, '加载中…') : toolbar,
-        features.map((f) => React.createElement('div', { key: f.id, style: row },
-          React.createElement('input', {
-            type: 'checkbox', checked: selected[f.id] === true, disabled: locked, 'aria-label': '选择 ' + f.label,
-            onChange: () => toggleSelected(f), style: { margin: 0, width: 16, height: 16, cursor: locked ? 'not-allowed' : 'pointer', flexShrink: 0 },
-          }),
-          React.createElement('div', { style: { flex: 1, minWidth: 0 } },
-            React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-              React.createElement('strong', null, f.label),
-              React.createElement('span', { style: { fontSize: 12, opacity: .65, fontFamily: 'monospace' } }, f.id),
-              React.createElement('span', { style: badge(f.enabled) }, f.enabled ? (f.active ? '已启用' : '已启用 · 未激活') : '已关闭'),
+        features.map((f) => {
+          const open = expanded[f.id] === true
+          return React.createElement('div', { key: f.id, 'data-feature-row': f.id, style: { display: 'flex', flexDirection: 'column' } },
+            React.createElement('div', { style: row },
+              React.createElement('input', {
+                type: 'checkbox', checked: selected[f.id] === true, disabled: locked, 'aria-label': '选择 ' + f.label,
+                onChange: () => toggleSelected(f), style: { margin: 0, width: 16, height: 16, cursor: locked ? 'not-allowed' : 'pointer', flexShrink: 0 },
+              }),
+              React.createElement('div', { style: { flex: 1, minWidth: 0 } },
+                React.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                  React.createElement('strong', null, f.label),
+                  React.createElement('span', { style: { fontSize: 12, opacity: .65, fontFamily: 'monospace' } }, f.id),
+                  React.createElement('span', { style: badge(f.enabled) }, f.enabled ? (f.active ? '已启用' : '已启用 · 未激活') : '已关闭'),
+                ),
+                React.createElement('div', { style: { marginTop: 4, fontSize: 13, lineHeight: 1.55, color: 'var(--dsw-alias-text-secondary, inherit)' } }, f.description),
+                f.error ? React.createElement('div', { style: { marginTop: 4, fontSize: 12, color: 'var(--dsw-alias-color-danger, #c62828)' } }, '错误：' + f.error) : null,
+              ),
+              React.createElement('button', {
+                type: 'button', 'data-settings-toggle': f.id, 'aria-expanded': open ? 'true' : 'false', 'aria-label': (open ? '收起配置 ' : '配置 ') + f.label,
+                disabled: locked, onClick: () => setExpanded((prev) => { const next = Object.assign({}, prev || {}); if (next[f.id] === true) delete next[f.id]; else next[f.id] = true; return next }),
+                style: Object.assign({}, toolBtn, locked ? toolBtnDisabled : {}),
+              }, open ? '收起配置' : '配置'),
+              React.createElement('button', {
+                type: 'button', role: 'switch', 'aria-checked': f.enabled ? 'true' : 'false', 'aria-label': (f.enabled ? '停用 ' : '启用 ') + f.label,
+                disabled: locked, onClick: () => toggle(f),
+                style: { minWidth: 64, padding: '5px 12px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))', cursor: locked ? 'not-allowed' : 'pointer', opacity: locked && busy !== f.id ? .6 : 1, background: f.enabled ? 'var(--dsw-alias-brand-primary, #2f6fed)' : 'transparent', color: f.enabled ? '#fff' : 'inherit' },
+              }, busy === f.id ? '…' : (f.enabled ? '停用' : '启用')),
             ),
-            React.createElement('div', { style: { marginTop: 4, fontSize: 13, lineHeight: 1.55, color: 'var(--dsw-alias-text-secondary, inherit)' } }, f.description),
-            f.error ? React.createElement('div', { style: { marginTop: 4, fontSize: 12, color: 'var(--dsw-alias-color-danger, #c62828)' } }, '错误：' + f.error) : null,
-          ),
-          React.createElement('button', {
-            type: 'button', role: 'switch', 'aria-checked': f.enabled ? 'true' : 'false', 'aria-label': (f.enabled ? '停用 ' : '启用 ') + f.label,
-            disabled: locked, onClick: () => toggle(f),
-            style: { minWidth: 64, padding: '5px 12px', borderRadius: 999, border: '1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.35))', cursor: locked ? 'not-allowed' : 'pointer', opacity: locked && busy !== f.id ? .6 : 1, background: f.enabled ? 'var(--dsw-alias-brand-primary, #2f6fed)' : 'transparent', color: f.enabled ? '#fff' : 'inherit' },
-          }, busy === f.id ? '…' : (f.enabled ? '停用' : '启用')),
-        )),
+            open ? React.createElement(FeatureSettingsPanel, { key: 'settings-' + f.id, featureId: f.id }) : null,
+          )
+        }),
       )
     }
 
@@ -463,17 +615,64 @@ window.__ModuleLoader__.load({
       const getEnvelope = async () => {
         try { const res = await fetch(API + '/feature-settings?id=' + encodeURIComponent(featureId)); return await res.json() } catch (e) { return { ok: false, error: { code: 'network', message: (e && e.message) || String(e) } } }
       }
-      const mutate = async (action, ns, payload) => {
+      // A write's edit baseline is the revision the caller read earlier. It is
+      // forwarded verbatim as the top-level expectedRevision; the bridge never
+      // reads a fresh revision on the caller's behalf and never retries a 409.
+      const revisionOf = (revision, extra) => {
+        if (typeof revision === 'string') return revision
+        if (revision && typeof revision === 'object') {
+          if (typeof revision.expectedRevision === 'string') return revision.expectedRevision
+          if (typeof revision.revision === 'string') return revision.revision
+        }
+        if (extra && typeof extra.expectedRevision === 'string') return extra.expectedRevision
+        return undefined
+      }
+      const mutate = async (action, ns, payload, extra) => {
+        const body = { id: featureId, action, patch: payload, ns }
+        if (extra && typeof extra === 'object') {
+          if (typeof extra.expectedRevision === 'string') body.expectedRevision = extra.expectedRevision
+          if (typeof extra.field === 'string') body.field = extra.field
+        }
         try {
-          const res = await fetch(API + '/feature-settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: featureId, action, patch: payload, ns }) })
-          return await res.json()
+          const res = await fetch(API + '/feature-settings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+          const json = await res.json()
+          return json && typeof json === 'object' ? json : { ok: false, error: { code: 'invalid-response', message: 'settings response is not JSON' } }
         } catch (e) { return { ok: false, error: { code: 'network', message: (e && e.message) || String(e) } } }
       }
+      const unsupported = () => ({ ok: false, error: { code: 'unsupported', message: 'settings unavailable' } })
       const settingsProxy = {
         describe: async () => getEnvelope(),
-        update: async (ns, patch, revision) => { if (owns(ns)) return mutate('update', ns, patch); const r = realSettings(); return r && typeof r.update === 'function' ? r.update(ns, patch, revision) : { ok: false, error: { code: 'unsupported', message: 'settings unavailable' } } },
-        replace: async (ns, section, revision) => { if (owns(ns)) return mutate('replace', ns, section); const r = realSettings(); return r && typeof r.replace === 'function' ? r.replace(ns, section, revision) : { ok: false, error: { code: 'unsupported', message: 'settings unavailable' } } },
-        mutate: async (...args) => { const r = realSettings(); if (r && typeof r.mutate === 'function') return r.mutate(...args); return { ok: false, error: { code: 'unsupported', message: 'settings unavailable' } } },
+        update: async (ns, patch, revision, extra) => {
+          if (owns(ns)) return mutate('update', ns, patch, { expectedRevision: revisionOf(revision, extra) })
+          const r = realSettings(); return r && typeof r.update === 'function' ? r.update(ns, patch, revision) : unsupported()
+        },
+        replace: async (ns, section, revision, extra) => {
+          if (owns(ns)) return mutate('replace', ns, section, { expectedRevision: revisionOf(revision, extra) })
+          const r = realSettings(); return r && typeof r.replace === 'function' ? r.replace(ns, section, revision) : unsupported()
+        },
+        reset: async (ns, fieldOrOptions, revision) => {
+          if (!owns(ns)) return unsupported()
+          let field
+          let rev = revision
+          if (typeof fieldOrOptions === 'string') field = fieldOrOptions
+          else if (fieldOrOptions && typeof fieldOrOptions === 'object') {
+            if (typeof fieldOrOptions.field === 'string') field = fieldOrOptions.field
+            if (rev === undefined) rev = revisionOf(fieldOrOptions)
+          }
+          return mutate('reset', ns, undefined, { expectedRevision: revisionOf(rev), field })
+        },
+        reload: async (ns, options) => {
+          if (!owns(ns)) return unsupported()
+          const extra = {}
+          if (typeof options === 'string') extra.expectedRevision = options
+          else if (options && typeof options === 'object' && typeof options.expectedRevision === 'string') extra.expectedRevision = options.expectedRevision
+          return mutate('reload', ns, undefined, extra)
+        },
+        importOnce: async (ns, values, revision, extra) => {
+          if (!owns(ns)) return { ok: false, error: { code: 'import-not-allowed', message: 'browser preference import is not allowed for this namespace' } }
+          return mutate('importOnce', ns, values, { expectedRevision: revisionOf(revision, extra) })
+        },
+        mutate: async (...args) => { const r = realSettings(); if (r && typeof r.mutate === 'function') return r.mutate(...args); return unsupported() },
       }
       const wrapRemote = (remote) => {
         const base = remote && typeof remote === 'object' ? remote : {}
@@ -868,7 +1067,7 @@ window.__ModuleLoader__.load({
 
     // Test-only hooks (window.__DSH_TEST__ is set by test/bundle.test.mjs only).
     if (typeof window !== 'undefined' && window.__DSH_TEST__) {
-      window.__dshPluginManagerTest = { stateText, API, NS, localBatchCounts, batchTargetsOf }
+      window.__dshPluginManagerTest = { stateText, API, NS, localBatchCounts, batchTargetsOf, BuiltinFeaturesPanel, FeatureSettingsPanel, __wrapFeatureContext }
     }
 
     return { apply, inject: ['slots'] }

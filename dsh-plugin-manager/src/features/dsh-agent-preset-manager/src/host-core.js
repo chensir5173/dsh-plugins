@@ -369,6 +369,7 @@ export async function runCommand(deps, action, body, migrateRef) {
   /** A rejected command is a client error, so the panel shows the reason verbatim. */
   const answered = (result) => ({ status: result && result.ok === false ? 400 : 200, payload: result })
   try {
+    if (core.enabledStore && core.enabledStore.ready) await core.enabledStore.ready
     if (action === 'state') return { status: 200, payload: { ...collectState(core), restore: restore() } }
     if (action === 'bootstrap') return { status: 200, payload: restore() || { ok: true, state: collectState(core) } }
     const ops = createOperations(deps)
@@ -444,9 +445,14 @@ export function createRuntimeProbe(ctx, versions) {
       // host registration and our own map. Otherwise a failed enable leaves a
       // dangling handle behind, and a later disable would try to undeclare a
       // registration that no longer exists.
-      const undo = () => {
+      const undo = async () => {
+        // Only forget our handle AFTER the host disposer really succeeded. An
+        // async disposer that rejects leaves the declaration registered on the
+        // host: dropping the handle first would turn the next disable into a
+        // noop that reports success while a ghost declaration stays behind.
+        const result = await dispose()
         probe.handles.delete(definition.id)
-        return dispose()
+        return result
       }
       probe.handles.set(definition.id, { dispose: undo, error: null, baseUrl: definition.dir || null })
       return { ok: true, id: definition.id, dispose: undo }
@@ -927,11 +933,329 @@ function saveState(deps, home, enabled) {
   return { file, state }
 }
 
+// --- enabled-set storage: profile config center (A08) -----------------------
+//
+// The built-in feature is mounted with the third host argument
+// { store, profileDir, featureId }. When a config store is present, the
+// profile's own enabled set lives in the config center under
+// featureId.enabledIds. The shared legacy state.json is read at most once per
+// profile through store.importOnce (its ledger survives a reset, so the import
+// never resurrects) and is never written in this mode. Without a store the
+// legacy state.json behaviour is kept unchanged for older hosts and tests.
+
+const ENABLED_FIELD = 'enabledIds'
+
+function errorText(error) {
+  return String((error && error.message) || error)
+}
+
+/** Strict reader for the legacy shared state: an unparseable file is reported. */
+export function parseLegacyEnabled(text) {
+  let raw
+  try {
+    raw = JSON.parse(String(text))
+  } catch {
+    return { ok: false, error: '不是合法的 JSON' }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: '顶层不是对象' }
+  if (raw.version !== undefined && raw.version !== STATE_VERSION) return { ok: false, error: '不支持的版本：' + String(raw.version) }
+  if (raw.enabled === undefined) return { ok: true, ids: [] }
+  if (!Array.isArray(raw.enabled)) return { ok: false, error: 'enabled 不是数组' }
+  const ids = []
+  for (const value of raw.enabled) {
+    if (typeof value !== 'string' || value === '') return { ok: false, error: 'enabled 里有非法条目' }
+    if (!ids.includes(value)) ids.push(value)
+  }
+  return { ok: true, ids }
+}
+
+function normalizeEnabledIds(value) {
+  if (!Array.isArray(value)) return []
+  const out = []
+  for (const id of value) {
+    if (typeof id === 'string' && id !== '' && !out.includes(id)) out.push(id)
+  }
+  return out
+}
+
+export function hasConfigHost(host) {
+  return Boolean(host && typeof host === 'object' && host.store
+    && typeof host.store.read === 'function' && typeof host.store.update === 'function')
+}
+
+function damageMessage(detail) {
+  return '当前 profile 的启用集合配置已损坏或无法读取（' + detail + '）。已按空集启动，不会覆盖损坏的文件，也不会写入。'
+}
+
+/**
+ * The profile-scoped enabled-set store bound to one boot. `ready` performs the
+ * one-time import from the legacy shared state (or an empty set) through
+ * config-store.importOnce, so the store's ledger makes it happen at most once.
+ */
+export function createEnabledStore(deps, host) {
+  const store = host.store
+  const featureId = typeof host.featureId === 'string' && host.featureId !== '' ? host.featureId : PLUGIN_ID
+  const es = { mode: 'config', featureId, store, ids: [], revision: null, error: null, writable: false, imported: false, ready: null }
+  const block = (message) => {
+    es.ids = []
+    es.writable = false
+    es.error = message
+  }
+  /** Pull the authoritative set out of the store (cached state; throws when corrupt). */
+  const absorb = (snapshot) => {
+    if (snapshot && snapshot.revision !== undefined && snapshot.revision !== null) es.revision = snapshot.revision
+    const stored = snapshot && snapshot.stored && typeof snapshot.stored === 'object' ? snapshot.stored : {}
+    es.ids = normalizeEnabledIds(stored[ENABLED_FIELD])
+    es.writable = true
+  }
+  es.ready = (async () => {
+    let snapshot = null
+    try {
+      snapshot = await store.read(featureId)
+    } catch (error) {
+      block(damageMessage(errorText(error)))
+      return
+    }
+    es.revision = snapshot && snapshot.revision !== undefined ? snapshot.revision : null
+    const stored = snapshot && snapshot.stored && typeof snapshot.stored === 'object' ? snapshot.stored : {}
+    if (Object.prototype.hasOwnProperty.call(stored, ENABLED_FIELD)) {
+      // This profile already has its own value (an earlier import or a write):
+      // it is authoritative and nothing is imported again.
+      es.ids = normalizeEnabledIds(stored[ENABLED_FIELD])
+      es.writable = true
+      return
+    }
+    // No value of our own yet: the legacy file is the only possible source, and
+    // a damaged one blocks the import and every later write.
+    const legacyFile = stateFile(deps.home)
+    let legacyText = null
+    let readThrew = null
+    try {
+      legacyText = deps.readText(legacyFile)
+    } catch (error) {
+      readThrew = error
+    }
+    let legacyIds = []
+    if (readThrew || legacyText === null) {
+      const present = typeof deps.exists === 'function' ? deps.exists(legacyFile) : false
+      if (readThrew || present) {
+        block('旧共享状态文件已损坏或无法读取' + (readThrew ? '（' + errorText(readThrew) + '）' : '') + '：' + legacyFile + '。已按空集启动，不会覆盖损坏的文件，也不会写入。')
+        return
+      }
+    } else {
+      const parsed = parseLegacyEnabled(legacyText)
+      if (!parsed.ok) {
+        block('旧共享状态文件已损坏（' + parsed.error + '）：' + legacyFile + '。已按空集启动，不会覆盖损坏的文件，也不会写入。')
+        return
+      }
+      legacyIds = parsed.ids
+    }
+    if (es.revision === null || typeof store.importOnce !== 'function') {
+      block('配置中心缺少一次性导入能力，已按空集启动，不会写入。')
+      return
+    }
+    const readFresh = () => {
+      if (typeof store.reload === 'function') store.reload(featureId)
+      return store.read(featureId)
+    }
+    /** Adopt a committed value if the fresh snapshot holds one. Never writes. */
+    const adoptIfPresent = (fresh) => {
+      if (!fresh || typeof fresh.then === 'function') return false
+      const own = fresh.stored && typeof fresh.stored === 'object' ? fresh.stored : {}
+      if (!Object.prototype.hasOwnProperty.call(own, ENABLED_FIELD)) return false
+      absorb(fresh)
+      es.imported = true
+      es.error = null
+      es.writable = true
+      return true
+    }
+    /**
+     * Two instances of the SAME profile booting together race the one-shot
+     * import: one wins, the other's expectedRevision is stale and the store
+     * refuses it. The committed value is the truth — read it back from disk
+     * (reload forces a fresh read) and adopt it verbatim, never overwrite it.
+     * Only when no value is committed is the import retried ONCE with the fresh
+     * revision; the store's ledger still guarantees a field is imported at most
+     * once. Any other failure keeps the original blocked/empty behaviour.
+     */
+    const recoverImport = async (importError) => {
+      let fresh = null
+      try {
+        fresh = readFresh()
+      } catch {
+        return { ok: false, error: importError }
+      }
+      if (adoptIfPresent(fresh)) return { ok: true }
+      const freshRevision = fresh && fresh.revision !== undefined && fresh.revision !== null && fresh.revision !== '' ? fresh.revision : null
+      if (freshRevision === null || typeof store.importOnce !== 'function') return { ok: false, error: importError }
+      try {
+        await store.importOnce(featureId, { [ENABLED_FIELD]: legacyIds }, { expectedRevision: freshRevision, source: STATE_DIR + '/' + STATE_FILE })
+        es.error = null
+        es.writable = true
+        try { absorb(store.read(featureId)) } catch { /* the next read reports the truth */ }
+        es.imported = true
+        return { ok: true }
+      } catch (retryError) {
+        try {
+          if (adoptIfPresent(readFresh())) return { ok: true }
+        } catch { /* fall through to the reported failure */ }
+        return { ok: false, error: retryError }
+      }
+    }
+    try {
+      await store.importOnce(featureId, { [ENABLED_FIELD]: legacyIds }, { expectedRevision: es.revision, source: STATE_DIR + '/' + STATE_FILE })
+      absorb(store.read(featureId))
+      es.imported = true
+    } catch (error) {
+      const recovered = await recoverImport(error)
+      if (!recovered.ok) block('启用集合迁移失败（' + errorText(recovered.error || error) + '）。已按空集启动，不会覆盖配置。')
+    }
+  })()
+  return es
+}
+
+function enabledStoreOf(core) {
+  return core && core.enabledStore ? core.enabledStore : null
+}
+
+/**
+ * Read the enabled set from a FRESH disk snapshot. config-store's read() may
+ * answer from its in-memory cache; reload() re-reads and re-validates the file
+ * on disk, so an externally damaged config is noticed on the very next read
+ * instead of being served stale (or worse, written against a stale revision).
+ */
+function readEnabledSnapshot(es) {
+  if (es.store && typeof es.store.reload === 'function') es.store.reload(es.featureId)
+  return es.store.read(es.featureId)
+}
+
+function refreshEnabled(es) {
+  const snapshot = readEnabledSnapshot(es)
+  if (snapshot && typeof snapshot.then !== 'function') {
+    // Never retain a revision the store did not just report.
+    es.revision = snapshot.revision === undefined || snapshot.revision === null || snapshot.revision === '' ? null : snapshot.revision
+    const stored = snapshot.stored && typeof snapshot.stored === 'object' ? snapshot.stored : {}
+    es.ids = normalizeEnabledIds(stored[ENABLED_FIELD])
+  }
+}
+
+/** The live enabled set. Config mode refreshes from the store; a damaged store yields []. */
+export function currentEnabledIds(core) {
+  const es = enabledStoreOf(core)
+  if (!es) return loadState(core.deps, core.home()).state.enabled
+  if (es.writable) {
+    try {
+      refreshEnabled(es)
+    } catch (error) {
+      es.ids = []
+      es.writable = false
+      es.error = damageMessage(errorText(error))
+    }
+  }
+  return es.ids.slice()
+}
+
+/**
+ * Freeze the enabled set AND the revision it was read at, from ONE store read.
+ * Every write command (enable / disable / remove) calls this BEFORE its first
+ * async runtime side effect, and derives `next` only from these frozen ids.
+ * The frozen revision is the ONLY expectedRevision later used for the write:
+ * nothing is re-read between the freeze and the update, so a concurrent change
+ * is surfaced as revision-conflict instead of being overwritten. A missing
+ * revision (or an unreadable store) refuses right here — an older revision is
+ * never reused. Legacy mode (no config center third argument) reads state.json.
+ */
+function freezeEnabled(core) {
+  const es = enabledStoreOf(core)
+  if (!es) {
+    return { ok: true, legacy: true, ids: loadState(core.deps, core.home()).state.enabled.slice(), revision: null }
+  }
+  if (es.error) return { ok: false, error: es.error }
+  let snapshot
+  try {
+    snapshot = readEnabledSnapshot(es)
+  } catch (error) {
+    es.ids = []
+    es.writable = false
+    es.error = damageMessage(errorText(error))
+    return { ok: false, error: es.error }
+  }
+  if (!snapshot || typeof snapshot.then === 'function') {
+    return { ok: false, error: '配置中心读取异常，已拒绝写入。' }
+  }
+  const revision = snapshot.revision
+  const hasRevision = revision !== undefined && revision !== null && revision !== ''
+  const stored = snapshot.stored && typeof snapshot.stored === 'object' ? snapshot.stored : {}
+  const ids = normalizeEnabledIds(stored[ENABLED_FIELD])
+  es.ids = ids.slice()
+  es.writable = true
+  if (!hasRevision) {
+    es.revision = null
+    return { ok: false, error: '配置中心没有可用的 revision，已拒绝写入。' }
+  }
+  es.revision = revision
+  return { ok: true, legacy: false, ids: ids.slice(), revision }
+}
+
+/**
+ * Persist `next` (derived from the frozen ids) against the FROZEN revision.
+ * The store is never asked for a newer revision here. If anyone changed the
+ * profile config after the freeze, the store answers revision-conflict and the
+ * caller rolls the runtime declaration back. Legacy mode keeps writing
+ * state.json exactly as before.
+ */
+async function persistFrozenEnabled(core, frozen, next) {
+  const es = enabledStoreOf(core)
+  if (!es || frozen.legacy) {
+    saveState(core.deps, core.home(), next)
+    return { ok: true }
+  }
+  if (!frozen.ok) return { ok: false, error: frozen.error || '启用集合没有冻结快照，已拒绝写入。' }
+  const unique = [...new Set(next)]
+  let written = null
+  try {
+    written = await es.store.update(es.featureId, { [ENABLED_FIELD]: unique }, { expectedRevision: frozen.revision })
+  } catch (error) {
+    const code = error && (error.code || (error.error && error.error.code))
+    // The store is the truth for what is displayed: re-read it (read-only) so
+    // the panel shows the other writer's set (or reports damage); the write
+    // itself was refused.
+    try {
+      refreshEnabled(es)
+      es.error = null
+    } catch (refreshError) {
+      es.ids = []
+      es.writable = false
+      es.error = damageMessage(errorText(refreshError))
+    }
+    if (code === 'revision-conflict') {
+      return { ok: false, conflict: true, error: '配置已被其他操作修改，本次未写入，请重试：' + errorText(error) }
+    }
+    return { ok: false, conflict: false, error: '写入当前 profile 的配置中心失败：' + errorText(error) }
+  }
+  // The revision OUR write produced. A rollback must be conditioned on this
+  // exact revision — never on a later refresh, which may already show another
+  // writer's revision; rolling back against that would overwrite their data.
+  const writtenRevision = written && written.revision !== undefined && written.revision !== null && written.revision !== '' ? written.revision : null
+  try {
+    refreshEnabled(es)
+    es.error = null
+  } catch (error) {
+    // The write landed; only the display cache could not be refreshed.
+    es.ids = []
+    es.writable = false
+    es.error = damageMessage(errorText(error))
+  }
+  return { ok: true, revision: writtenRevision }
+}
+
 export function collectState(core) {
   const { deps, runtime } = core
   const home = core.home()
   const scanned = scanLibraries(deps, home)
-  const { file: stateFilePath, state } = loadState(deps, home)
+  const { file: stateFilePath } = loadState(deps, home)
+  const es = enabledStoreOf(core)
+  const state = { version: STATE_VERSION, enabled: currentEnabledIds(core), updatedAt: null }
   const presets = []
   for (const item of scanned.items) {
     const meta = readMetadata(deps, item.dir)
@@ -972,7 +1296,9 @@ export function collectState(core) {
       description: null,
       order: null,
       status: 'missing',
-      statusDetail: 'state.json 里记录为启用，但两个库目录里都找不到这个预设',
+      statusDetail: es
+        ? '启用集合里记录了这个预设，但两个库目录里都找不到它（放回目录后会重新恢复）'
+        : 'state.json 里记录为启用，但两个库目录里都找不到这个预设',
       metadataError: null,
       compositionError: null,
       rowCount: 0,
@@ -1001,6 +1327,10 @@ export function collectState(core) {
       versions: runtime && runtime.versions ? runtime.versions : null,
     },
     enabled: state.enabled,
+    ...(es ? {
+      errors: es.error ? [es.error] : [],
+      storage: { mode: 'config', featureId: es.featureId, writable: es.writable, error: es.error, imported: es.imported },
+    } : {}),
     presets,
   }
 }
@@ -1018,9 +1348,27 @@ const MSG = {
   confirmRequired: '删除是不可撤销的操作，需要二次确认。',
   saveFailedBackup: '写入备份失败，已拒绝保存（组合文件保持原样，磁盘与面板内容一致）。',
   partialDelete: '已撤除声明，但目录未能删除：',
+  busy: '这个预设正在执行其他操作（启用 / 停用 / 删除），已拒绝并发修改，请稍后重试。',
 }
 
 // --- command results --------------------------------------------------------
+
+/**
+ * Per-deps set of preset ids with a write command (enable / disable / remove)
+ * currently in flight. Keyed by the deps object, which every command shares for
+ * the lifetime of one mounted feature — so command wrappers that build a fresh
+ * core still see the same in-flight set.
+ */
+const IN_FLIGHT_WRITES = new WeakMap()
+
+function inFlightWrites(deps) {
+  let set = IN_FLIGHT_WRITES.get(deps)
+  if (!set) {
+    set = new Set()
+    IN_FLIGHT_WRITES.set(deps, set)
+  }
+  return set
+}
 
 function failure(error, extra) {
   return { ok: false, error, retryable: true, ...(extra || {}) }
@@ -1065,66 +1413,151 @@ export function readStandardSkeleton(deps, candidates) {
 
 // --- operations -------------------------------------------------------------
 
-async function applyEnabled(core, id, enabled) {
-  const { deps, runtime } = core
-  const home = core.home()
-  const scanned = scanLibraries(deps, home)
-  const item = scanned.items.find((row) => row.id === id)
-  if (enabled && !item) return failure('找不到这个预设的目录，无法启用：' + id)
-  if (!enabled && !scanned.items.some((row) => row.id === id) && !loadState(deps, home).state.enabled.includes(id)) {
-    return failure('找不到这个预设，无法停用：' + id)
+/** Build the runtime preset definition from the on-disk preset (enable + rollback of a disable). */
+function buildPresetDefinition(deps, item, id) {
+  const meta = readMetadata(deps, item.dir)
+  const composition = readComposition(deps, item.dir)
+  if (composition.error) return { ok: false, error: composition.error }
+  if (composition.rows.length === 0) return { ok: false, error: '组成是空的，没有可以声明的插件行。' }
+  // See prepareRows: relative row names travel as absolute file URLs and
+  // `!!js` values are evaluated before the host ever sees them. A preset whose
+  // expression cannot be evaluated is refused here, with the expression named,
+  // rather than mounted with a row the user did not ask for.
+  let definitionRows = null
+  try {
+    definitionRows = prepareRows(composition.rows, item.dir)
+  } catch (error) {
+    return { ok: false, error: String((error && error.message) || error) }
   }
-  if (enabled && (!runtime || !runtime.supported)) return failure(runtime && runtime.error ? runtime.error : MSG.serviceUnavailable)
-
-  let declaration = null
-  let restore = null
-  if (enabled) {
-    const meta = readMetadata(deps, item.dir)
-    const composition = readComposition(deps, item.dir)
-    if (composition.error) return failure(composition.error)
-    if (composition.rows.length === 0) return failure('组成是空的，没有可以声明的插件行。')
-    // See prepareRows: relative row names travel as absolute file URLs and
-    // `!!js` values are evaluated before the host ever sees them. A preset whose
-    // expression cannot be evaluated is refused here, with the expression named,
-    // rather than mounted with a row the user did not ask for.
-    let definitionRows = null
-    try {
-      definitionRows = prepareRows(composition.rows, item.dir)
-    } catch (error) {
-      return failure(String((error && error.message) || error))
-    }
-    const result = await runtime.enable({
+  return {
+    ok: true,
+    definition: {
       id,
       name: meta.name || id,
       description: meta.description || undefined,
       order: typeof meta.order === 'number' ? meta.order : undefined,
       plugins: definitionRows,
       dir: item.dir,
-    })
-    if (!result || !result.ok) {
-      const message = String((result && result.error) || '注册失败')
-      const hint = /already|duplicate|Duplicate/i.test(message) ? '（宿主里已经有一个同名声明）' : ''
-      return failure('宿主注册预设失败：' + message + hint)
-    }
-    declaration = result
-    restore = result.dispose
-  } else {
-    const result = await runtime.disable(id)
-    if (result && result.ok === false) return failure(String(result.error || '撤除声明失败'))
+    },
   }
+}
 
-  const current = loadState(deps, home)
-  const next = enabled ? [...current.state.enabled, id] : current.state.enabled.filter((row) => row !== id)
+/** Undo an enable whose set write did not land: dispose, then verify the runtime no longer holds it. */
+async function rollbackEnable(runtime, id, restore) {
+  if (typeof restore !== 'function') return { ok: false, error: '宿主没有提供撤销函数，无法回滚声明。' }
   try {
-    saveState(deps, home, next)
+    await restore()
   } catch (error) {
-    if (enabled && typeof restore === 'function') {
-      try { await restore() } catch { /* the state write already failed; nothing else to do */ }
-    }
-    return failure('保存启用状态失败：' + String((error && error.message) || error))
+    return { ok: false, error: '撤销声明失败：' + errorText(error) }
   }
-  const collected = collectState(core)
-  return { ok: true, id, enabled: Boolean(enabled), declaration: declaration ? { id: declaration.id, broken: declaration.broken || null } : null, state: collected }
+  const handles = runtime && typeof runtime.getHandles === 'function' ? runtime.getHandles() : null
+  if (handles && handles.has(id)) return { ok: false, error: '回滚后宿主仍持有这个预设的声明。' }
+  return { ok: true }
+}
+
+/** Undo a disable whose set write did not land: declare the frozen definition again, then verify. */
+async function rollbackDisable(runtime, id, definition) {
+  if (!runtime || typeof runtime.enable !== 'function') return { ok: false, error: '宿主不支持重新声明，无法回滚停用。' }
+  if (!definition) return { ok: false, error: '缺少可重新声明的预设定义，无法回滚停用。' }
+  let result = null
+  try {
+    result = await runtime.enable(definition)
+  } catch (error) {
+    return { ok: false, error: '重新声明失败：' + errorText(error) }
+  }
+  if (!result || !result.ok) return { ok: false, error: '重新声明失败：' + String((result && result.error) || '注册失败') }
+  const handles = typeof runtime.getHandles === 'function' ? runtime.getHandles() : null
+  if (handles && !handles.has(id)) return { ok: false, error: '回滚后宿主没有持有这个预设的声明。' }
+  return { ok: true }
+}
+
+async function applyEnabled(core, id, enabled) {
+  const { deps, runtime } = core
+  const home = core.home()
+  const es = enabledStoreOf(core)
+  if (es) {
+    await es.ready
+    if (es.error) return failure(es.error)
+  }
+  const busy = inFlightWrites(deps)
+  if (busy.has(id)) return failure(MSG.busy, { busy: true })
+  const scanned = scanLibraries(deps, home)
+  const item = scanned.items.find((row) => row.id === id)
+
+  // (1) Freeze the set AND its revision together, from one read, BEFORE any
+  // async runtime side effect. `next` below is derived only from these ids and
+  // the write uses exactly this revision. A damaged store or a missing
+  // revision refuses here, before the runtime is touched at all.
+  const frozen = freezeEnabled(core)
+  if (!frozen.ok) return failure(frozen.error)
+  const inside = frozen.ids.includes(id)
+  if (enabled && !item) return failure('找不到这个预设的目录，无法启用：' + id)
+  if (!enabled && !item && !inside) return failure('找不到这个预设，无法停用：' + id)
+  if (enabled && (!runtime || !runtime.supported)) return failure(runtime && runtime.error ? runtime.error : MSG.serviceUnavailable)
+
+  // (2) One write per preset id at a time. Acquired synchronously — there is no
+  // await between the refusal check above and this line — so a concurrent
+  // command for the SAME id (e.g. remove while this enable is still awaiting
+  // the host registry) is refused immediately instead of interleaving.
+  busy.add(id)
+  try {
+    let declaration = null
+    let restore = null
+    let disableDefinition = null
+    let heldBefore = false
+    if (enabled) {
+      const built = buildPresetDefinition(deps, item, id)
+      if (!built.ok) return failure(built.error)
+      const result = await runtime.enable(built.definition)
+      if (!result || !result.ok) {
+        const message = String((result && result.error) || '注册失败')
+        const hint = /already|duplicate|Duplicate/i.test(message) ? '（宿主里已经有一个同名声明）' : ''
+        return failure('宿主注册预设失败：' + message + hint)
+      }
+      declaration = result
+      restore = result.dispose
+    } else {
+      heldBefore = Boolean(runtime && typeof runtime.getHandles === 'function' && runtime.getHandles().has(id))
+      if (heldBefore && item) {
+        // Keep the frozen definition so a failed / conflicting write can declare
+        // the preset again exactly as it was before this command.
+        const built = buildPresetDefinition(deps, item, id)
+        if (built.ok) disableDefinition = built.definition
+      }
+      const result = await runtime.disable(id)
+      if (result && result.ok === false) return failure(String(result.error || '撤除声明失败'))
+    }
+
+    const next = enabled ? [...frozen.ids, id] : frozen.ids.filter((row) => row !== id)
+    // Replaying an entry that is already in the set (every boot does this) is
+    // not a change: do not touch the stored set / revision for it.
+    const unchanged = enabled ? inside : !inside
+    let saved = { ok: true }
+    if (!unchanged) {
+      try {
+        saved = await persistFrozenEnabled(core, frozen, next)
+      } catch (error) {
+        saved = { ok: false, error: '保存启用状态失败：' + errorText(error) }
+      }
+    }
+    if (!saved.ok) {
+      // Roll the runtime side effect back in both directions: dispose the fresh
+      // declaration on enable, declare the frozen definition again on disable.
+      const rollback = enabled
+        ? await rollbackEnable(runtime, id, restore)
+        : (heldBefore ? await rollbackDisable(runtime, id, disableDefinition) : { ok: true })
+      return {
+        ...failure(saved.error),
+        state: collectState(core),
+        runtimeRolledBack: rollback.ok,
+        ...(rollback.ok ? {} : { rollbackError: rollback.error }),
+      }
+    }
+    const collected = collectState(core)
+    return { ok: true, id, enabled: Boolean(enabled), declaration: declaration ? { id: declaration.id, broken: declaration.broken || null } : null, state: collected }
+  } finally {
+    busy.delete(id)
+  }
 }
 
 function readSourcePreset(deps, sourceDir) {
@@ -1232,7 +1665,7 @@ function performImport(core, opts) {
  * probe, and a home getter (tests point it at a throwaway directory).
  */
 export function createCore(deps) {
-  return { deps, runtime: deps.runtime || null, home: () => deps.home }
+  return { deps, runtime: deps.runtime || null, home: () => deps.home, enabledStore: deps.enabledStore || null }
 }
 
 // --- operations -------------------------------------------------------------
@@ -1268,7 +1701,16 @@ export function createOperations(deps) {
 
   async function applyEnabledCmd(id, enabled) {
     const result = await applyEnabled(core, id, enabled)
-    if (!result.ok) return { ok: false, error: result.error, state: collectState(core) }
+    if (!result.ok) {
+      return {
+        ok: false,
+        error: result.error,
+        state: collectState(core),
+        ...(result.busy === true ? { busy: true } : {}),
+        ...(result.runtimeRolledBack === undefined ? {} : { runtimeRolledBack: result.runtimeRolledBack }),
+        ...(result.rollbackError === undefined ? {} : { rollbackError: result.rollbackError }),
+      }
+    }
     return { ok: true, id, enabled: Boolean(enabled), declaration: result.declaration, state: result.state }
   }
 
@@ -1330,36 +1772,138 @@ export function createOperations(deps) {
     if (body.confirm !== true) {
       return { ok: false, needsConfirm: true, error: MSG.confirmRequired, id: body.id, dir: resolved.dir, state: collectState(core) }
     }
-    let undeclared = false
-    if (core.runtime && core.runtime.supported && core.runtime.getHandles().has(body.id)) {
-      const off = await core.runtime.disable(body.id)
-      if (off && off.ok === false) return { ok: false, error: '撤除声明失败：' + String(off.error || ''), state: collectState(core) }
-      undeclared = true
+    const busy = inFlightWrites(deps)
+    // A write for this same preset id is still awaiting the host: refuse right
+    // away (never wait on it — waiting here could deadlock when that write's
+    // own await is waiting for this request). Without this, remove would skip
+    // the not-yet-held declaration, delete the directory and later leave the
+    // in-flight enable committing a ghost id with no asset behind it.
+    if (busy.has(body.id)) {
+      return { ok: false, busy: true, error: MSG.busy, state: collectState(core) }
     }
-    const current = loadState(deps, home)
-    if (current.state.enabled.includes(body.id)) {
-      try {
-        saveState(deps, home, current.state.enabled.filter((row) => row !== body.id))
-      } catch (error) {
-        return { ok: false, error: '更新启用状态失败：' + String((error && error.message) || error), state: collectState(core) }
-      }
+    const es = enabledStoreOf(core)
+    if (es) {
+      await es.ready
+      if (es.error) return { ok: false, error: es.error, state: collectState(core) }
     }
-    let dirRemoved = false
-    let dirError = null
+    // (1) Freeze the set AND its revision together BEFORE anything is
+    // undeclared or removed. The config write below derives from this snapshot
+    // and uses exactly this revision; a damaged store or a missing revision
+    // refuses here, before the runtime or the assets are touched.
+    const frozen = freezeEnabled(core)
+    if (!frozen.ok) return { ok: false, error: frozen.error, state: collectState(core) }
+    // Keep other commands for the same preset out while this remove awaits the
+    // host / the store. Re-checked synchronously before acquiring, because
+    // freezeEnabled() above is synchronous as well, so nothing can interleave.
+    if (busy.has(body.id)) {
+      return { ok: false, busy: true, error: MSG.busy, state: collectState(core) }
+    }
+    busy.add(body.id)
     try {
-      deps.removeDir(resolved.dir)
-      dirRemoved = true
-    } catch (error) {
-      dirError = String((error && error.message) || error)
-    }
-    return {
-      ok: true,
-      id: body.id,
-      dir: resolved.dir,
-      undeclared,
-      dirRemoved,
-      ...(dirRemoved ? {} : { warning: MSG.partialDelete + resolved.dir + '（' + dirError + '）' }),
-      state: collectState(core),
+      const inSet = frozen.ids.includes(body.id)
+      let undeclared = false
+      let disableDefinition = null
+      if (core.runtime && core.runtime.supported && core.runtime.getHandles().has(body.id)) {
+        // Keep the definition so a failed / conflicting config write can declare
+        // the preset again before giving up.
+        const item = scanLibraries(deps, home).items.find((row) => row.id === body.id)
+        if (item) {
+          const built = buildPresetDefinition(deps, item, body.id)
+          if (built.ok) disableDefinition = built.definition
+        }
+        const off = await core.runtime.disable(body.id)
+        if (off && off.ok === false) return { ok: false, error: '撤除声明失败：' + String(off.error || ''), state: collectState(core) }
+        undeclared = true
+      }
+      let saved = null
+      if (inSet) {
+        try {
+          saved = await persistFrozenEnabled(core, frozen, frozen.ids.filter((row) => row !== body.id))
+        } catch (error) {
+          saved = { ok: false, error: errorText(error) }
+        }
+        if (!saved.ok) {
+          // Roll the undeclaration back and do NOT delete the preset directory:
+          // the stored set still records the preset, so its asset stays.
+          const rollback = undeclared ? await rollbackDisable(core.runtime, body.id, disableDefinition) : { ok: true }
+          return {
+            ok: false,
+            error: '更新启用状态失败：' + saved.error,
+            state: collectState(core),
+            runtimeRolledBack: rollback.ok,
+            ...(rollback.ok ? {} : { rollbackError: rollback.error }),
+          }
+        }
+      }
+      let dirRemoved = false
+      let dirError = null
+      try {
+        deps.removeDir(resolved.dir)
+        dirRemoved = true
+      } catch (error) {
+        dirError = String((error && error.message) || error)
+      }
+      if (!dirRemoved && es) {
+        // Config mode: a failed removal is NOT a success. Undo the config write
+        // conditioned on the revision OUR write produced (never the refreshed
+        // revision — a concurrent writer may have moved it), restore the
+        // runtime declaration, keep the directory and report the anomaly. If
+        // the conditional rollback conflicts, the other writer's value stays
+        // untouched and the response says the rollback did not complete.
+        let configRolledBack = null
+        let configRollbackError = null
+        if (inSet) {
+          if (saved && saved.revision) {
+            try {
+              await es.store.update(es.featureId, { [ENABLED_FIELD]: frozen.ids.slice() }, { expectedRevision: saved.revision })
+              configRolledBack = true
+            } catch (error) {
+              configRolledBack = false
+              configRollbackError = errorText(error)
+            }
+          } else {
+            configRolledBack = false
+            configRollbackError = '配置中心没有返回本次写入的修订，已拒绝回滚写入，避免覆盖并发修改。'
+          }
+          // Show the store's truth again (fresh read); never keep a stale set.
+          try {
+            refreshEnabled(es)
+            es.error = null
+          } catch (error) {
+            es.ids = []
+            es.writable = false
+            es.error = damageMessage(errorText(error))
+          }
+        }
+        const rollback = undeclared ? await rollbackDisable(core.runtime, body.id, disableDefinition) : { ok: true }
+        const notes = ['删除预设目录失败：' + resolved.dir + '（' + dirError + '）']
+        if (inSet) notes.push(configRolledBack ? '已按本次写入的修订回滚配置。' : '配置回滚未完成：' + configRollbackError)
+        notes.push(rollback.ok ? (undeclared ? '已恢复运行期声明。' : '未改动运行期声明。') : '恢复运行期声明失败：' + rollback.error)
+        return {
+          ok: false,
+          id: body.id,
+          dir: resolved.dir,
+          undeclared,
+          dirRemoved: false,
+          error: notes.join('；'),
+          runtimeRolledBack: rollback.ok,
+          ...(rollback.ok ? {} : { rollbackError: rollback.error }),
+          ...(inSet ? { configRolledBack, ...(configRollbackError ? { configRollbackError } : {}) } : {}),
+          state: collectState(core),
+        }
+      }
+      return {
+        ok: true,
+        id: body.id,
+        dir: resolved.dir,
+        undeclared,
+        dirRemoved,
+        // Legacy (no config center) keeps its old ok + warning contract.
+        ...(dirRemoved ? {} : { warning: MSG.partialDelete + resolved.dir + '（' + dirError + '）' }),
+        state: collectState(core),
+      }
+    } finally {
+      busy.delete(body.id)
     }
   }
 
@@ -1446,4 +1990,3 @@ export function createOperations(deps) {
 
   return { applyEnabled: applyEnabledCmd, create: createCmd, save: saveCmd, remove: removeCmd, import: importCmd, migrate: migrateCmd, file: fileCmd }
 }
-

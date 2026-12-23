@@ -12,11 +12,11 @@ Hindsight（Vectorize 的长期记忆层）以 DSH 插件形式嵌入，但后�
    - `_register_profile()`（`daemon_embed_manager.py:941-957`）把这份 config 的 `HINDSIGHT_API_*` 写回；且 `ensure_running()` 在 daemon **已运行时也会调它**；
    - `profile_manager.py:421` 用 `write_text(render_config(...))` **整体重写** `.env`。
 
-实测当前就处于这种状态：HKCU 用户级是 `deepseek-flash`，**DSH 进程 env 里是 `deepseek-v4-flash`**，profile 里是 `deepseek-flash` —— 三个值不一致，而面板要回答的正是「现在到底哪套在跑」。
+实测当前就处于这种状态：HKCU 用户级是 `example-small`，**DSH 进程 env 里是 `deepseek-v4-flash`**，profile 里是 `example-small` —— 三个值不一致，而面板要回答的正是「现在到底哪套在跑」。
 
 同时，DSH 侧的模型信息**读得到但没地方用**：`ctx.agentDefaultModel.currentSelection()` 给出默认 `{provider, model}`，路由的 `baseURL` 可从 `listConfigurableProviders()` + settings 下钻拿到，`ctx.credentials.resolve(ref)` 能在宿主半解出明文 key —— 但没有任何界面把它们送进 Hindsight，用户只能手抄。
 
-现在动手的时机：事实链已经被交接稿钉死；且用户当前 DSH 默认路由（`codemaker`）与 Hindsight 恰好指向**同一个端点** `http://127.0.0.1:15721/v1`、同一个模型名 `deepseek-flash`，值却来自不同来源 —— 这正是最容易产生「改了没生效」的状态，也是把四层关系可视化的最佳样本。
+现在动手的时机：事实链已经被交接稿钉死；且用户当前 DSH 默认路由（`acme`）与 Hindsight 恰好指向**同一个端点** `http://127.0.0.1:15721/v1`、同一个模型名 `example-small`，值却来自不同来源 —— 这正是最容易产生「改了没生效」的状态，也是把四层关系可视化的最佳样本。
 
 ## What Changes
 

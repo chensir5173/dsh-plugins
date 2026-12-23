@@ -1073,6 +1073,21 @@ function writeHostDiag(ctx, config, resolved) {
   }
 }
 
+// A04: HTTP status mapping for the feature-settings bridge. Every config-store
+// validation error keeps its machine code in the JSON body; the status only
+// classifies it for clients.
+function settingsErrorStatus(error) {
+  const code = error && error.code
+  if (code === 'unknown-feature') return 404
+  if (code === 'revision-conflict' || code === 'migration-blocked') return 409
+  if (code === 'revision-required' || code === 'invalid-settings' || code === 'invalid-id'
+    || code === 'unsupported-action' || code === 'sensitive-value-rejected'
+    || code === 'invalid-config' || code === 'unsupported-version' || code === 'link-rejected'
+    || code === 'import-not-allowed') return 400
+  if (code === 'store-unavailable') return 503
+  return 500
+}
+
 function registerHttp(ctx, host, config) {
   if (!host || typeof host.register !== 'function') {
     // Used to return silently. The panel then showed only the JSON-parse error of a
@@ -1100,7 +1115,8 @@ function registerHttp(ctx, host, config) {
       if (url === `${HTTP_PREFIX}/feature-settings` && method === 'GET') {
         let id = ''
         try { id = new URL(req.url || '/', 'http://localhost').searchParams.get('id') || '' } catch {}
-        sendJson(res, 200, getFeatureSettingsEnvelope(id))
+        const out = getFeatureSettingsEnvelope(id)
+        sendJson(res, out.ok ? 200 : settingsErrorStatus(out.error), out)
         return
       }
 
@@ -1162,8 +1178,13 @@ function registerHttp(ctx, host, config) {
         if (url === `${HTTP_PREFIX}/feature-settings`) {
           const id = String(args.id || '')
           try {
-            const out = await mutateFeatureSettings(id, String(args.action || ''), args.patch !== undefined ? args.patch : args.value)
-            sendJson(res, out.ok ? 200 : 404, out)
+            const out = await mutateFeatureSettings(
+              id,
+              String(args.action || ''),
+              args.patch !== undefined ? args.patch : args.value,
+              { expectedRevision: args.expectedRevision, field: args.field },
+            )
+            sendJson(res, out.ok ? 200 : settingsErrorStatus(out.error), out)
           } catch (e) { sendJson(res, 500, { ok: false, error: (e && e.message) || String(e) }) }
           return
         }

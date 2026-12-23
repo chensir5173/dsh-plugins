@@ -30,7 +30,7 @@
 1. **profile 唯一真源 + 净化 spawn**（方案 A，否决了「全部委托官方 CLI」与「包装官方 control 中心」）：官方 `profile set-env` 每改一键一次 `uv` 冷启动，且**不解决**外层变量覆盖问题；控制中心是另一个 Web UI 且大概率同样不处理这两点。
 2. **不 spawn 进程**（用户要求）：改为给命令，但命令**自带环境净化**——因为 `cli.py` 载入 profile 时不覆盖已存在的键，不清外层变量的话落盘值会被写回覆盖。
 3. **api_key 明文不出宿主进程**：`/state` 与 `/dsh-model` 只回 `{hasValue, length, source}`；`useDshKey` 路径由宿主半 `credentials.resolve()` 后直接写入。
-4. **⚠️ 生效判据在实现后被真机推翻并修订**：规格初稿写的是「`StartTime > mtime` 才算已生效」。用真依赖实测本机发现——`.env` mtime `18:56:29` **晚于**进程启动 `18:55:46`，而两者取值完全一致（都是 `deepseek / deepseek-flash / …15721/v1`）。原因是**上游启动路径自己会回写该文件**（`_register_profile()` → `create_profile()`）。该判据会对健康配置长期误报「尚未生效」。经用户确认后改为：**主判据 = 文件三件套 vs 进程实际读到的三件套是否一致**（不一致时逐个列出字段），仅当取不到进程取值时回退到时序判据；时序关系保留为佐证 `rewrittenAfterStart`。spec / design / tasks 已同步。
+4. **⚠️ 生效判据在实现后被真机推翻并修订**：规格初稿写的是「`StartTime > mtime` 才算已生效」。用真依赖实测本机发现——`.env` mtime `18:56:29` **晚于**进程启动 `18:55:46`，而两者取值完全一致（都是 `deepseek / example-small / …15721/v1`）。原因是**上游启动路径自己会回写该文件**（`_register_profile()` → `create_profile()`）。该判据会对健康配置长期误报「尚未生效」。经用户确认后改为：**主判据 = 文件三件套 vs 进程实际读到的三件套是否一致**（不一致时逐个列出字段），仅当取不到进程取值时回退到时序判据；时序关系保留为佐证 `rewrittenAfterStart`。spec / design / tasks 已同步。
 5. **面板 order 17**（夹在 `local-plugins` 16 与 `mcp` 18 之间），沿用仓库既有约定。
 
 ## 4. 验证证据
@@ -39,7 +39,7 @@
 |---|---|
 | `node sub-plugins/dsh-hindsight-model/test/bundle.test.mjs` | **60/60 passed** |
 | 红绿验证 | 把 `save()` 的「先合并再校验」变异回旧顺序 → **54/55 时期的一条用例转红**；还原后 60/60。另有真机抓到的判据缺陷由新增用例锁定 |
-| 真机只读核对（真依赖跑 `createCore(filesystemDeps()).collectState()`，不写盘） | layout 正确（`coding-agent` / 9077 / embed-project）；① 6 个活动键、key 掩码为 `<17>`；② `deepseek / deepseek-flash / http://127.0.0.1:15721/v1` + `connected=true`；③ 用户级**无冲突**、进程级冲突 `HINDSIGHT_API_LLM_MODEL=deepseek-v4-flash vs deepseek-flash`；④ `applied:true / consistent / basis:values / rewrittenAfterStart:true` |
+| 真机只读核对（真依赖跑 `createCore(filesystemDeps()).collectState()`，不写盘） | layout 正确（`coding-agent` / 9077 / embed-project）；① 6 个活动键、key 掩码为 `<17>`；② `deepseek / example-small / http://127.0.0.1:15721/v1` + `connected=true`；③ 用户级**无冲突**、进程级冲突 `HINDSIGHT_API_LLM_MODEL=deepseek-v4-flash vs example-small`；④ `applied:true / consistent / basis:values / rewrittenAfterStart:true` |
 | 全仓库回归 | 管理器 4 支全 PASS；子插件 7 支中 6 支全 PASS（本插件 60/60）。唯一红仍是第三方 `dsh-open-session-workdir/test/interception.test.mjs`（下游包形状变化，与本变更无关） |
 | 语法 | `node --check` × 3（index / client / host-core）通过 |
 | 骨架约束 | `package.json` 无 `dsh.bundle`；目录内无 `cordis.patch.yml`；管理器扫描实测含 `dsh-hindsight-model`，行 id `hindsight-model` |

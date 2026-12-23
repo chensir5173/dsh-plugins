@@ -657,6 +657,18 @@ window.__ModuleLoader__.load({
           React.createElement('span', { style: S.spacer }),
           React.createElement('button', { type: 'button', style: S.button, onClick: () => setError('') }, t('close')),
         ) : null,
+        (() => {
+          // A damaged or unreadable enabled-set store is reported by the host in
+          // state.errors; the panel stays usable (read-only) and says why.
+          const storageErrors = state && Array.isArray(state.errors)
+            ? state.errors.filter((row) => typeof row === 'string' && row !== '')
+            : []
+          return storageErrors.length
+            ? React.createElement('div', { style: merge(S.banner, S.bannerBad) },
+                React.createElement('span', { style: S.error }, storageErrors.join(' ')),
+              )
+            : null
+        })(),
         notice ? React.createElement('div', { style: merge(S.banner, S.bannerGood) },
           React.createElement('span', null, notice),
           React.createElement('span', { style: S.spacer }),

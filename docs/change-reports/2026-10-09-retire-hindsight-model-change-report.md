@@ -12,7 +12,7 @@
 | `sub-plugins/dsh-hindsight-model/README.md` | 顶部退役横幅（原文保留） | 照 `dsh-open-session-workdir` 的范例，读 README 的人第一眼就该知道它退役了 |
 | `docs/knowledge/README.md` + `docs/knowledge/2026-10-09-retire-hindsight-model.md` | 新增索引行与知识库正文 | 沉淀「退役 = 扫描排除 + profile 停用两个动作」这条可复用结论 |
 | `package.json`、`dsh-plugin-manager/package.json` | 0.3.10 → 0.3.11 | 仓库规则：改管理器就同步 patch 递增 |
-| `C:\Users\chenjunhao04\.dsh\profiles\desktop\cordis.patch.yml`（仓库之外） | `- id: hindsight-model` 加 `disabled: true` | 退役只动扫描，不停 profile 行 ⇒ 功能不会停 |
+| `C:\Users\dev\.dsh\profiles\desktop\cordis.patch.yml`（仓库之外） | `- id: hindsight-model` 加 `disabled: true` | 退役只动扫描，不停 profile 行 ⇒ 功能不会停 |
 
 ## 二、验证
 

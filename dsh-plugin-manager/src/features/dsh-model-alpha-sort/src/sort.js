@@ -62,8 +62,8 @@ export function normalizeOptions(input) {
 
 /**
  * 取模型 id 的字符串形式；缺失或非字符串时安全降级。
- * @param {unknown} model 模型行，例 { id: 'gpt-6-astra' }
- * @returns {string} 例 'gpt-6-astra'
+ * @param {unknown} model 模型行，例 { id: 'example-large' }
+ * @returns {string} 例 'example-large'
  */
 export function modelIdOf(model) {
   if (!isPlainObject(model)) return ''
@@ -74,9 +74,9 @@ export function modelIdOf(model) {
 
 /**
  * 取排序键：显示名去掉首尾空白，为空则回退模型 id。
- * @param {unknown} model 模型行，例 { id: 'gpt-6-astra', name: ' GPT 6 Astra ' }
+ * @param {unknown} model 模型行，例 { id: 'example-large', name: ' Example Large ' }
  * @param {'name'|'id'} sortBy 排序键，例 'name'
- * @returns {string} 例 'GPT 6 Astra'
+ * @returns {string} 例 'Example Large'
  */
 export function sortKeyOf(model, sortBy = 'name') {
   if (sortBy === 'id') return modelIdOf(model)
@@ -142,8 +142,8 @@ export function sortModels(models, options = DEFAULT_OPTIONS) {
 
 /**
  * 沿路径取嵌套值；任一层缺失或不是对象时返回 undefined。
- * @param {unknown} root 根值，例 { providers: { codemaker: { models: [] } } }
- * @param {string[]} path 路径，例 ['providers', 'codemaker', 'models']
+ * @param {unknown} root 根值，例 { providers: { acme: { models: [] } } }
+ * @param {string[]} path 路径，例 ['providers', 'acme', 'models']
  * @returns {unknown} 命中的值，例 []
  */
 export function getAtPath(root, path) {
@@ -158,8 +158,8 @@ export function getAtPath(root, path) {
 
 /**
  * 由 provider 的 settingsPath 得到模型数组的完整路径（末尾追加 'models'）。
- * @param {readonly string[]} settingsPath provider 路径，例 ['providers', 'codemaker']
- * @returns {string[]} 例 ['providers', 'codemaker', 'models']
+ * @param {readonly string[]} settingsPath provider 路径，例 ['providers', 'acme']
+ * @returns {string[]} 例 ['providers', 'acme', 'models']
  */
 export function sortPathOf(settingsPath) {
   const base = Array.isArray(settingsPath) ? settingsPath.slice() : []

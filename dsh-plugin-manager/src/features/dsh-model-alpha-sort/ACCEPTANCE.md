@@ -12,7 +12,7 @@
 dsh --version     # 需要 0.2.0 线（settingsController + llm.listConfigurableProviders）
 ```
 
-准备一个**至少有一个提供方、且用户段里已有 `models` 数组**的 profile（本机是 `llm-pi-ai.providers.codemaker`，54 个模型）：
+准备一个**至少有一个提供方、且用户段里已有 `models` 数组**的 profile（本机是 `llm-pi-ai.providers.acme`，54 个模型）：
 
 ```bash
 grep -n "^  models:" ~/.dsh/settings.yaml

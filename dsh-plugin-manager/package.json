@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-manager",
-  "version": "0.4.2",
-  "description": "Local plugin manager + built-in feature toolkit for DSH 0.3.0-rc.2+: ONE bundle, ONE loader row, internal switchable features (history recall, provider label, esc-rewind, model sort, notify hub, time buckets, title regenerate, sidebar footer, terminal font, agent presets). Uninstalling the manager removes every built-in feature with it.",
+  "version": "0.5.9",
+  "description": "Local plugin manager + built-in feature toolkit for DSH 0.3.0-rc.2+: ONE bundle, ONE loader row, 11 internal switchable features (history recall, provider label, esc-rewind, model sort, notify hub, time buckets, title regenerate, sidebar footer, terminal font, agent presets, ai quota guard). The quota guard is off by default, only reminds, and needs an external controlled-network provider and credential record to be useful. Uninstalling the manager removes every built-in feature with it.",
   "type": "module",
   "license": "MIT",
   "keywords": [

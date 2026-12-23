@@ -69,6 +69,11 @@ window.__ModuleLoader__.load({
       errNoSettings: ' —— 没找到 settings 服务，请确认 DSH 版本与 profile',
       errEnvLine: '环境变量缺少等号：',
       errEnvName: '环境变量名不合法（字母/数字/下划线，不能以数字开头）：',
+      errUnmigratedSecrets: '存在未迁移的明文敏感值（环境变量或邮箱授权码）。原件保持不动，本次保存已阻止；请先完成安全存储迁移，或把值改为凭据引用 credential:<名称>。',
+      errNeedCredentialRef: '敏感值只能保存为本功能凭据引用（credential:NOTIFY_HUB_<名称>），例如 credential:NOTIFY_HUB_ENV_API_KEY；不能把明文、占位符或其他功能的引用写入配置：',
+      errRevisionMissing: '未取得配置修订号，本次保存已阻止；请刷新后重试。',
+      errRevisionStale: '（配置可能已被其他窗口修改；本次未写入，当前草稿已保留，请先核对或复制草稿，刷新后再保存）',
+      errTestBinding: '测试请求被拒绝：',
       warnEnvContract: '已忽略（NOTIFY_HUB_* 由插件注入，规则不能覆盖）：',
       interpreter: '解释器',
       interpreterHint: '留空 = 按扩展名自动（.py→python3 / .bat→cmd / .ps1→powershell / .sh→bash）',
@@ -200,6 +205,11 @@ window.__ModuleLoader__.load({
       errNoSettings: ' — no settings service found; check the DSH version and profile',
       errEnvLine: 'an env line has no "=": ',
       errEnvName: 'invalid env name (letters/digits/underscore, cannot start with a digit): ',
+      errUnmigratedSecrets: 'Unmigrated plaintext secrets (env values or the email authorization code) are still present. The original values are left untouched and this save was blocked; finish the secure-storage migration first, or replace each value with a credential reference credential:<NAME>.',
+      errNeedCredentialRef: 'A sensitive value can only be saved as this feature’s credential reference (credential:NOTIFY_HUB_<NAME>), e.g. credential:NOTIFY_HUB_ENV_API_KEY — plaintext, placeholders and other features’ references must not be written: ',
+      errRevisionMissing: 'The configuration revision could not be read, so this save was blocked; refresh and try again.',
+      errRevisionStale: ' (the configuration may have been changed in another window; nothing was written and your draft is kept — review or copy it, refresh, then save again)',
+      errTestBinding: 'The test request was rejected: ',
       warnEnvContract: 'ignored (NOTIFY_HUB_* is injected by the plugin and cannot be overridden): ',
       interpreter: 'Interpreter',
       interpreterHint: 'empty = auto by extension (.py→python3 / .bat→cmd / .ps1→powershell / .sh→bash)',
@@ -365,7 +375,11 @@ window.__ModuleLoader__.load({
       if (response && typeof response === 'object' && 'ok' in response) {
         if (response.ok === false) {
           const err = response.error
-          throw new Error(String((err && (err.message || err.code)) || 'settings-request-failed'))
+          const code = err && err.code ? String(err.code) : ''
+          let message = String((err && (err.message || err.code)) || 'settings-request-failed')
+          // keep the machine code visible so revision-conflict is explained as such
+          if (code && message.indexOf(code) === -1) message += ' (' + code + ')'
+          throw new Error(message)
         }
         return Object.prototype.hasOwnProperty.call(response, 'value') ? response.value : response
       }
@@ -377,6 +391,7 @@ window.__ModuleLoader__.load({
       const message = (error && error.message) ? String(error.message) : String(error)
       if (message.indexOf('is not registered') !== -1) return message + t('errNsMissing')
       if (message.indexOf('settings-unavailable') !== -1) return message + t('errNoSettings')
+      if (message.indexOf('revision-conflict') !== -1) return message + t('errRevisionStale')
       return message
     }
 
@@ -696,23 +711,108 @@ window.__ModuleLoader__.load({
       return errors
     }
 
-    async function readConfig(settings) {
-      if (!settings || typeof settings.describe !== 'function') throw new Error('settings-unavailable')
-      const view = unwrapResult(await settings.describe())
-      const namespaces = view && Array.isArray(view.namespaces) ? view.namespaces : []
-      const row = namespaces.find((entry) => entry && entry.ns === SETTINGS_NS)
-      const value = row && isPlainObject(row.value) ? row.value : {}
+    // A06: credentials never travel to the browser. Env values and email.pass
+    // are stored as `credential:<REF>` references; the redaction placeholder is
+    // never written back.
+    const SENSITIVE_REDACTED = '[redacted]'
+    // own namespace only: the host refuses anything outside credential:NOTIFY_HUB_*
+    const CREDENTIAL_REF_RE = /^credential:NOTIFY_HUB_[A-Za-z0-9_]+$/
+    function isCredentialReference(value) {
+      return typeof value === 'string' && CREDENTIAL_REF_RE.test(value)
+    }
+
+    /**
+     * /status is the one consistent {config, revision} snapshot. This turns a
+     * status payload into the frozen baseline an edit session saves against.
+     * Never fetched again at save time: a stale form must conflict, not win.
+     */
+    function snapshotFromStatus(data) {
+      const value = isPlainObject(data && data.config) ? data.config : {}
       return {
-        enabled: value.enabled === undefined ? true : value.enabled !== false,
-        seeded: value.seeded === true,
-        env: normalizeEnvMap(value.env),
-        rules: Array.isArray(value.rules) ? value.rules.filter(isPlainObject).map(normalizeRule) : [],
+        revision: data ? data.revision : undefined,
+        config: {
+          enabled: value.enabled === undefined ? true : value.enabled !== false,
+          seeded: value.seeded === true,
+          env: normalizeEnvMap(value.env),
+          rules: Array.isArray(value.rules) ? value.rules.filter(isPlainObject).map(normalizeRule) : [],
+          unmigratedSecrets: value.unmigratedSecrets === true,
+        },
       }
     }
 
-    async function writeConfig(settings, patch) {
+    /** Writes carry the revision the form was read at; never undefined. */
+    function requireRevision(cfg) {
+      const rev = cfg ? cfg.revision : undefined
+      if (rev === undefined || rev === null || rev === '') throw new Error(t('errRevisionMissing'))
+      return rev
+    }
+
+    /**
+     * A save must never overwrite a legacy plaintext secret with a placeholder
+     * or '' (the host keeps the original until secure migration succeeds).
+     */
+    function assertNoLegacySecrets(cfg) {
+      if (cfg && cfg.unmigratedSecrets === true) throw new Error(t('errUnmigratedSecrets'))
+    }
+
+    /**
+     * Validate the sensitive positions of a config patch before writing: any
+     * non-empty env value / email.pass must be a well-formed credential
+     * reference. Empty values (clear) stay allowed.
+     */
+    function assertCredentialReferences(section) {
+      const src = isPlainObject(section) ? section : {}
+      const bad = []
+      const checkEnv = (env, prefix) => {
+        if (!isPlainObject(env)) return
+        for (const key of Object.keys(env)) {
+          const value = env[key]
+          if (typeof value !== 'string' || value === '') continue
+          if (!isCredentialReference(value)) bad.push(prefix + key)
+        }
+      }
+      checkEnv(src.env, 'env.')
+      const rules = Array.isArray(src.rules) ? src.rules : []
+      rules.forEach((rule, index) => {
+        if (!isPlainObject(rule)) return
+        checkEnv(rule.env, 'rules[' + index + '].env.')
+        const pass = isPlainObject(rule.email) ? rule.email.pass : ''
+        if (typeof pass === 'string' && pass !== '' && !isCredentialReference(pass)) bad.push('rules[' + index + '].email.pass')
+      })
+      if (bad.length > 0) throw new Error(t('errNeedCredentialRef') + bad.join('、'))
+    }
+
+    /**
+     * /status carries a display-only flag, rules[].email.passConfigured, so the
+     * UI can show "configured (not shown)" without echoing the authorization
+     * code. It is NOT part of the notify-hub config schema, and the real config
+     * store rejects unknown keys (invalid-settings). Strip that view flag from
+     * every settings write here, at the submission boundary; keep every other
+     * field — especially email.pass references — untouched, and never mutate
+     * the caller's objects (the view keeps its flag for rendering).
+     */
+    function withoutDisplayFields(section) {
+      if (!isPlainObject(section)) return section
+      const out = Object.assign({}, section)
+      if (Array.isArray(section.rules)) {
+        out.rules = section.rules.map((rule) => {
+          if (!isPlainObject(rule)) return rule
+          const copy = Object.assign({}, rule)
+          if (isPlainObject(copy.email)) {
+            const email = Object.assign({}, copy.email)
+            delete email.passConfigured
+            copy.email = email
+          }
+          return copy
+        })
+      }
+      return out
+    }
+
+    async function writeConfig(settings, patch, revision) {
       if (!settings || typeof settings.update !== 'function') throw new Error('settings-unavailable')
-      return unwrapResult(await settings.update(SETTINGS_NS, patch, undefined))
+      if (revision === undefined || revision === null || revision === '') throw new Error(t('errRevisionMissing'))
+      return unwrapResult(await settings.update(SETTINGS_NS, withoutDisplayFields(patch), revision))
     }
 
     /**
@@ -722,14 +822,16 @@ window.__ModuleLoader__.load({
      * 所以写 { env: {} } 一个键都删不掉 —— 用户清空变量后保存，旧值会原样留着、界面又读回来，
      * 看起来就像「还原了」。删键必须用 replace（replace({}) 才是重置）。
      */
-    async function writeSection(settings, section) {
+    async function writeSection(settings, section, revision) {
       if (!settings) throw new Error('settings-unavailable')
+      if (revision === undefined || revision === null || revision === '') throw new Error(t('errRevisionMissing'))
+      const sectionToWrite = withoutDisplayFields(section)
       if (typeof settings.replace === 'function') {
-        return unwrapResult(await settings.replace(SETTINGS_NS, section, undefined))
+        return unwrapResult(await settings.replace(SETTINGS_NS, sectionToWrite, revision))
       }
       // 老版本核心没有 replace：退回 update，并如实告诉用户「删键可能不生效」
       if (typeof settings.update !== 'function') throw new Error('settings-unavailable')
-      const result = unwrapResult(await settings.update(SETTINGS_NS, section, undefined))
+      const result = unwrapResult(await settings.update(SETTINGS_NS, sectionToWrite, revision))
       return { result, degraded: true }
     }
 
@@ -819,9 +921,9 @@ window.__ModuleLoader__.load({
       const envRows = globalEnvRows === null ? savedEnvRows : globalEnvRows
       // 表格的行操作（全局一份 + 规则表单一份）
       const globalRowsNow = () => cloneEnvRows(globalEnvRows === null ? savedEnvRows : globalEnvRows)
-      const setGlobalEnvRow = (index, patch) => setGlobalEnvRows(withEnvRowSet(globalRowsNow(), index, patch))
-      const removeGlobalEnvRow = (index) => setGlobalEnvRows(withEnvRowRemoved(globalRowsNow(), index))
-      const addGlobalEnvRow = () => setGlobalEnvRows(withEnvRowAdded(globalRowsNow()))
+      const setGlobalEnvRow = (index, patch) => { beginEnvEdit(); setGlobalEnvRows(withEnvRowSet(globalRowsNow(), index, patch)) }
+      const removeGlobalEnvRow = (index) => { beginEnvEdit(); setGlobalEnvRows(withEnvRowRemoved(globalRowsNow(), index)) }
+      const addGlobalEnvRow = () => { beginEnvEdit(); setGlobalEnvRows(withEnvRowAdded(globalRowsNow())) }
       const ruleEnvRows = () => cloneEnvRows(draft && draft.envRows)
       const setRuleEnvRow = (index, patch) => setDraft(Object.assign({}, draft, { envRows: withEnvRowSet(ruleEnvRows(), index, patch) }))
       const removeRuleEnvRow = (index) => setDraft(Object.assign({}, draft, { envRows: withEnvRowRemoved(ruleEnvRows(), index) }))
@@ -833,6 +935,40 @@ window.__ModuleLoader__.load({
       const seededRef = useRef(false)
       const seq = useRef(0)
 
+      // --- A06 rework 2: edit baselines --------------------------------------
+      // latestRef: the last /status snapshot received (for display / clean refresh).
+      // baselineRef: frozen snapshot for list-level quick actions; only adopted from
+      //   latestRef when no edit scope is dirty, or explicitly after a successful save.
+      // draftBaseRef / envBaseRef: frozen when a rule editor / the env table starts
+      //   editing; a refresh never replaces them, so a stale draft conflicts instead
+      //   of overwriting a newer save with a freshly fetched revision.
+      const latestRef = useRef(null)
+      const baselineRef = useRef(null)
+      const draftBaseRef = useRef(null)
+      const envBaseRef = useRef(null)
+      const draftOpenRef = useRef(false)
+      const envEditingRef = useRef(false)
+      draftOpenRef.current = draft !== null
+      envEditingRef.current = globalEnvRows !== null
+
+      const beginDraftEdit = useCallback(() => {
+        const base = latestRef.current || baselineRef.current
+        if (base) baselineRef.current = base
+        draftBaseRef.current = base
+        draftOpenRef.current = true
+      }, [])
+
+      function beginEnvEdit() {
+        if (envBaseRef.current === null) {
+          const base = latestRef.current || baselineRef.current
+          if (base) {
+            envBaseRef.current = base
+            baselineRef.current = base
+          }
+        }
+        envEditingRef.current = true
+      }
+
       const settings = useCallback(() => {
         if (settingsRef.current === undefined) settingsRef.current = readRemoteSettings(scopeOf())
         return settingsRef.current
@@ -842,13 +978,19 @@ window.__ModuleLoader__.load({
         try { return componentCtx } catch { return null }
       }
 
-      const loadStatus = useCallback(async () => {
+      const loadStatus = useCallback(async (opts) => {
         const id = ++seq.current
         try {
           const res = await fetch(API + '/status')
           const json = await res.json()
           if (id !== seq.current) return null
           if (!res.ok || !json.ok) throw new Error(json.error || ('HTTP ' + res.status))
+          const snap = snapshotFromStatus(json.data)
+          latestRef.current = snap
+          // a refresh updates the view, but never the frozen baseline of a dirty editor
+          if ((opts && opts.adopt === true) || (!draftOpenRef.current && !envEditingRef.current)) {
+            baselineRef.current = snap
+          }
           setStatus(json.data)
           setFatal(null)
           return json.data
@@ -877,14 +1019,17 @@ window.__ModuleLoader__.load({
           // seed once: a DISABLED sample rule, nothing ever executes from it
           seededRef.current = true
           try {
-            const cfg = await readConfig(store)
-            if (cfg.seeded) return
+            const base = baselineRef.current || latestRef.current
+            if (!base) return
+            if (base.config.seeded) return
+            assertNoLegacySecrets(base.config)
             const sample = data.sampleRule
-            const nextRules = cfg.rules.length > 0 ? cfg.rules : [normalizeRule(sample)]
-            await writeConfig(store, { seeded: true, rules: nextRules })
+            const nextRules = base.config.rules.length > 0 ? base.config.rules : [normalizeRule(sample)]
+            assertCredentialReferences({ rules: nextRules })
+            await writeConfig(store, { seeded: true, rules: nextRules }, requireRevision(base))
             if (!alive) return
             setNotice({ type: 'ok', text: t('seed') })
-            await loadStatus()
+            await loadStatus({ adopt: true })
           } catch (e) {
             if (alive) setNotice({ type: 'err', text: explainError(e) })
           }
@@ -894,23 +1039,24 @@ window.__ModuleLoader__.load({
 
       useEffect(() => { if (showHistory) loadHistory() }, [showHistory, loadHistory])
 
-      const saveRules = useCallback(async (nextRules, extra) => {
-        const store = settings()
-        const cfg = await readConfig(store)
-        await writeConfig(store, Object.assign({ rules: nextRules.map(normalizeRule) }, extra || {}))
-        await loadStatus()
-        if (showHistory) await loadHistory()
-        return cfg
-      }, [settings, loadStatus, loadHistory, showHistory])
+      /** Write a rules list against an explicit frozen baseline. */
+      const commitRules = useCallback(async (base, nextRules, extra) => {
+        if (!base || !base.config) throw new Error(t('errRevisionMissing'))
+        assertNoLegacySecrets(base.config)
+        const patch = Object.assign({ rules: nextRules.map(normalizeRule) }, extra || {})
+        assertCredentialReferences(patch)
+        return writeConfig(settings(), patch, requireRevision(base))
+      }, [settings])
 
       const toggleMaster = useCallback(async () => {
         setBusy('master')
         setNotice(null)
         try {
-          const store = settings()
-          const cfg = await readConfig(store)
-          await writeConfig(store, { enabled: !cfg.enabled })
-          await loadStatus()
+          const base = baselineRef.current
+          if (!base || !base.config) throw new Error(t('errRevisionMissing'))
+          // Only the master switch changes, against the baseline the page showed.
+          await writeConfig(settings(), { enabled: !base.config.enabled }, requireRevision(base))
+          await loadStatus({ adopt: true })
         } catch (e) {
           setNotice({ type: 'err', text: explainError(e) })
         } finally { setBusy(null) }
@@ -920,10 +1066,14 @@ window.__ModuleLoader__.load({
         setBusy(rule.id)
         setNotice(null)
         try {
-          const cfg = await readConfig(settings())
-          const next = cfg.rules.map((r) => (r.id === rule.id ? normalizeRule(Object.assign({}, r, { enabled: !r.enabled })) : r))
-          await saveRules(next)
-          if (!rule.enabled) {
+          const base = baselineRef.current
+          if (!base || !base.config) throw new Error(t('errRevisionMissing'))
+          const stored = base.config.rules.find((r) => r.id === rule.id)
+          if (!stored) throw new Error('revision-conflict')
+          const nextEnabled = !stored.enabled
+          const next = base.config.rules.map((r) => (r.id === rule.id ? normalizeRule(Object.assign({}, r, { enabled: nextEnabled })) : r))
+          await commitRules(base, next)
+          if (nextEnabled) {
             // re-enabling clears the auto-disable counter host-side
             try {
               await fetch(API + '/reset-rule', {
@@ -932,12 +1082,12 @@ window.__ModuleLoader__.load({
                 body: JSON.stringify({ ruleId: rule.id }),
               })
             } catch { /* host may be restarting */ }
-            await loadStatus()
           }
+          await loadStatus({ adopt: true })
         } catch (e) {
           setNotice({ type: 'err', text: explainError(e) })
         } finally { setBusy(null) }
-      }, [settings, saveRules, loadStatus])
+      }, [settings, commitRules, loadStatus])
 
       const resetRule = useCallback(async (rule) => {
         setBusy(rule.id)
@@ -957,12 +1107,14 @@ window.__ModuleLoader__.load({
       const removeRule = useCallback(async (rule) => {
         setBusy(rule.id)
         try {
-          const cfg = await readConfig(settings())
-          await saveRules(cfg.rules.filter((r) => r.id !== rule.id))
+          const base = baselineRef.current
+          if (!base || !base.config) throw new Error(t('errRevisionMissing'))
+          await commitRules(base, base.config.rules.filter((r) => r.id !== rule.id))
+          await loadStatus({ adopt: true })
         } catch (e) {
           setNotice({ type: 'err', text: explainError(e) })
         } finally { setBusy(null) }
-      }, [settings, saveRules])
+      }, [commitRules, loadStatus])
 
       const saveGlobalEnv = useCallback(async () => {
         const currentSavedRows = envToRows((status && status.config && status.config.env) || {})
@@ -977,15 +1129,22 @@ window.__ModuleLoader__.load({
         setNotice(null)
         try {
           const store = settings()
-          const cfg = await readConfig(store)
+          // the env table saves the baseline frozen when its editing began
+          const base = envBaseRef.current || baselineRef.current
+          if (!base || !base.config) throw new Error(t('errRevisionMissing'))
+          const cfg = base.config
+          assertNoLegacySecrets(cfg)
+          assertCredentialReferences({ env: parsed.env, rules: cfg.rules })
           const replaced = await writeSection(store, {
             enabled: cfg.enabled,
             seeded: cfg.seeded,
             env: parsed.env,
             rules: cfg.rules.map(normalizeRule),
-          })
+          }, requireRevision(base))
+          envBaseRef.current = null
+          envEditingRef.current = false
           setGlobalEnvRows(null)
-          await loadStatus()
+          await loadStatus({ adopt: true })
           const degraded = replaced && replaced.degraded
           setNotice({
             type: degraded || parsed.warnings.length > 0 ? 'warn' : 'ok',
@@ -1119,36 +1278,35 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * 找回真正的授权码。
-       *
-       * /status 会把 email.pass 抹成空串（只在 HTTP 边界隐藏），但 settings.describe()
-       * 返回的是原始用户层，still carries the code. 所以编辑一条「已配置授权码」的规则时，
-       * 用户不动密码框就保存，不能把 code 写没了 —— 保存前从这里补回。
+       * /status already carries migrated references (names, not secrets) and a
+       * legacy plaintext pass is '' + passConfigured (the host merges it by rule
+       * id). No extra /status read is needed here; never fetch a fresh config
+       * while a draft is being edited.
        */
-      const withStoredPass = useCallback(async (rule) => {
-        if (!rule || rule.channel !== 'email') return rule
-        const email = normalizeEmail(rule.email)
-        if (email.pass || !email.passConfigured) return rule
-        try {
-          const cfg = await readConfig(settings())
-          const stored = cfg.rules.find((r) => r.id === rule.id)
-          const pass = stored && stored.email ? stored.email.pass : ''
-          if (pass) return Object.assign({}, rule, { email: Object.assign({}, email, { pass }) })
-        } catch { /* the host will report the missing code */ }
-        return rule
-      }, [settings])
+      const withStoredPass = useCallback(async (rule) => rule, [])
 
       const startEdit = useCallback((rule) => {
         setErrors([])
+        beginDraftEdit()
         setDraft(Object.assign({}, normalizeRule(rule), {
           argsText: (rule.args || []).join('\n'),
           envRows: envToRows(rule.env),
         }))
-      }, [])
+      }, [beginDraftEdit])
 
       const startNew = useCallback(() => {
         setErrors([])
+        beginDraftEdit()
         setDraft(Object.assign({}, blankRule(), { argsText: '', envRows: [] }))
+      }, [beginDraftEdit])
+
+      const cancelDraft = useCallback(() => {
+        draftBaseRef.current = null
+        draftOpenRef.current = false
+        setDraft(null)
+        setErrors([])
+        // explicit cancel drops the unsaved edit: fall back to the latest view
+        if (!envEditingRef.current && latestRef.current) baselineRef.current = latestRef.current
       }, [])
 
       const saveDraft = useCallback(async () => {
@@ -1160,21 +1318,26 @@ window.__ModuleLoader__.load({
         setBusy('save')
         setNotice(null)
         try {
-          const cfg = await readConfig(settings())
-          // 授权码被 /status 抹掉了，但 settings 里还留着：用户没动密码框时补回去
+          // the baseline frozen when this editor opened, NOT a fresh /status
+          const base = draftBaseRef.current || baselineRef.current
+          if (!base || !base.config) throw new Error(t('errRevisionMissing'))
           const complete = await withStoredPass(rule)
-          const exists = cfg.rules.some((r) => r.id === complete.id)
-          const next = exists ? cfg.rules.map((r) => (r.id === complete.id ? complete : r)) : cfg.rules.concat([complete])
-          await saveRules(next)
+          const exists = base.config.rules.some((r) => r.id === complete.id)
+          const next = exists ? base.config.rules.map((r) => (r.id === complete.id ? complete : r)) : base.config.rules.concat([complete])
+          await commitRules(base, next)
+          draftBaseRef.current = null
+          draftOpenRef.current = false
           setDraft(null)
+          await loadStatus({ adopt: true })
           setNotice({
             type: parsedEnv.warnings.length > 0 ? 'warn' : 'ok',
             text: t('saved') + (parsedEnv.warnings.length > 0 ? '（' + parsedEnv.warnings.join('；') + '）' : ''),
           })
         } catch (e) {
+          // conflict or any failure: draft stays open, baseline stays frozen
           setNotice({ type: 'err', text: explainError(e) })
         } finally { setBusy(null) }
-      }, [draft, settings, saveRules])
+      }, [draft, commitRules, loadStatus, withStoredPass])
 
       const testRun = useCallback(async (rule) => {
         setBusy('test:' + rule.id)
@@ -1195,7 +1358,7 @@ window.__ModuleLoader__.load({
             const problems = validateEmailLocally(draftRule.email)
             if (problems.length > 0) { setErrors(problems); setBusy(null); return }
           }
-          // /status 会把授权码抹成空串，测试发信前从 settings 里的原文回填
+          // 迁移态：/status 已给出授权码引用；遗留明文由宿主在 /test-run 里按 id 合并
           const payload = emailMode ? await withStoredPass(draftRule) : draftRule
           const globalEnv = envFromRows(globalEnvRows === null ? savedEnvRows : globalEnvRows).env
           const res = await fetch(API + (emailMode ? '/test-email' : '/test-run'), {
@@ -1459,7 +1622,7 @@ window.__ModuleLoader__.load({
               React.createElement('button', { style: S.btnPrimary, disabled: busy === 'save', onClick: saveDraft }, t('save')),
               React.createElement('button', { style: S.btn, onClick: () => testRun(draft) },
                 draft.channel === 'email' ? t('emailTest') : t('test')),
-              React.createElement('button', { style: S.btn, onClick: () => { setDraft(null); setErrors([]) } }, t('cancel'))))
+              React.createElement('button', { style: S.btn, onClick: cancelDraft }, t('cancel'))))
             : null),
 
         React.createElement('div', { style: S.card },

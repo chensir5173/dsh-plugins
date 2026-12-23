@@ -17,12 +17,25 @@ function extractFactory(file, expectedId) {
   const idMatch = src.slice(call).match(/id:\s*'([^']+)'/)
   if (!idMatch || idMatch[1] !== expectedId) throw new Error(file + ': id mismatch ' + (idMatch && idMatch[1]))
   const factoryAt = src.indexOf('factory:', call)
-  const arrow = src.indexOf('=>', factoryAt)
-  const brace = src.indexOf('{', arrow)
-  if (factoryAt < 0 || arrow < 0 || brace < 0) throw new Error(file + ': factory not found')
+  if (factoryAt < 0) throw new Error(file + ': factory not found')
+  // Accept both `factory: (require) => { ... }` and `factory: function (require) { ... }`.
+  // Only the body is extracted; the generated bundle always wraps it in an arrow
+  // factory, which is equivalent for these plain client modules (no `this` use).
+  let brace = -1
+  const afterFactory = factoryAt + 'factory:'.length
+  const fnDecl = src.slice(afterFactory).match(/^\s*function\s*\(([^)]*)\)\s*\{/)
+  if (fnDecl) {
+    brace = afterFactory + fnDecl[0].length - 1
+  } else {
+    const arrow = src.indexOf('=>', afterFactory)
+    if (arrow >= 0) brace = src.indexOf('{', arrow)
+  }
+  if (brace < 0) throw new Error(file + ': factory not found')
   // find the registration's closing by locating the final "  },\n})" before optional sourceURL
   let end = src.lastIndexOf('  },\n})')
   if (end < brace) end = src.lastIndexOf('  }\n})')
+  if (end < brace) end = src.lastIndexOf('  },' + String.fromCharCode(10) + '});')
+  if (end < brace) end = src.lastIndexOf('  }' + String.fromCharCode(10) + '});')
   if (end < brace) {
     // fallback: last "})" line
     end = src.lastIndexOf('})')
@@ -44,7 +57,10 @@ for (const dir of dirs) {
   parts.push('      ' + JSON.stringify(id) + ': (require) => {' + body + '\n      },')
 }
 const injected = '    const __BUILTIN_FEATURE_FACTORIES__ = {\n' + parts.join('\n') + '\n    }'
-const out = tpl.replace(placeholder, injected) + '\n//# sourceURL=/dsh-plugin-manager/src/client.js\n'
+// Use a replacer function so `$` sequences in feature source (e.g. '$' in a
+// currency symbol) are inserted literally instead of being treated as
+// replacement patterns such as $' / $&.
+const out = tpl.replace(placeholder, () => injected) + '\n//# sourceURL=/dsh-plugin-manager/src/client.js\n'
 const check = process.argv.includes('--check')
 if (check) {
   const cur = fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : ''

@@ -3,7 +3,7 @@
 // One provider label beside the composer's model selector, now also the entry to
 // a two-level provider/model picker. The core model seat
 // (\`conversation.input.model\`) shows only the model name, so two providers
-// serving the same model (ark / codemaker / bai / openroputer all carry
+// serving the same model (ark / acme / bai / openrouter all carry
 // \`deepseek-v4-flash\` in a typical settings.yaml) are indistinguishable. This
 // plugin registers one compact entry into the EMPTY \`conversation.input.right\`
 // list slot (InputBar.tsx:461-467 renders it immediately left of the model
@@ -351,6 +351,11 @@ window.__ModuleLoader__.load({
     var __aliasLoadQueued = false
     var __listeners = new Set()
     var __write = { status: 'idle', sessionId: null, message: null }
+    // Revision of the profile settings snapshot this client last read; every
+    // scope write carries it as the edit baseline. The profile store is the
+    // source of truth once available; localStorage is only a one-shot legacy
+    // import source (and a fallback when no settings controller exists).
+    var __settingsRevision = undefined
 
     function __notify() {
       for (const listener of [...__listeners]) {
@@ -398,8 +403,110 @@ window.__ModuleLoader__.load({
       } catch { /* storage full/unavailable: the in-memory scope still applies */ }
     }
 
+    /** Explicit legacy localStorage value (null when absent or malformed). */
+    function readLegacyScope(storage) {
+      try {
+        const raw = storage && storage.getItem(STORE_KEY)
+        if (!raw) return null
+        const parsed = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object') return null
+        if (parsed.scope !== SCOPE_ALL && parsed.scope !== SCOPE_PROVIDER) return null
+        return parsed.scope
+      } catch { return null }
+    }
+
     var __listScope = readScope(getStorage())
+    // Last server-confirmed snapshot. The visible scope may be optimistic while
+    // writes are queued, but a refusal/conflict always rolls back to this
+    // confirmed value — never to another unconfirmed click.
+    var __confirmedScope = __listScope
+    var __confirmEpoch = 0
+    var __describeSeq = 0
+    var __pendingScopeWrites = 0
+    var __scopeWriteTail = Promise.resolve()
     __diag.scope = __listScope
+
+    function __finishScopeDisplay() {
+      if (__pendingScopeWrites === 0) {
+        __listScope = __confirmedScope
+        __diag.scope = __confirmedScope
+      }
+    }
+
+    /** One serialized settings write. Its revision baseline is the last
+     * acknowledged revision at send time (never a fresh re-read), and its
+     * response is only adopted if no newer confirmation landed meanwhile. */
+    function __commitScopeWrite(settings, want) {
+      if (typeof __settingsRevision !== 'string') {
+        __pendingScopeWrites -= 1
+        __diag.scopePersist = 'error'
+        __diag.scopePersistError = 'revision-required: no acknowledged baseline revision'
+        __finishScopeDisplay()
+        __notify()
+        return Promise.resolve(false)
+      }
+      const baseRevision = __settingsRevision
+      return Promise.resolve()
+        .then(() => settings.update(SETTINGS_NS_ENTRY, { scope: want }, __settingsRevision))
+        .then((response) => {
+          if (!__isOk(response)) throw new Error(__errorText(response))
+          const value = __value(response)
+          const acknowledged = value && typeof value.revision === 'string'
+          if (acknowledged && __settingsRevision === baseRevision) {
+            __settingsRevision = value.revision
+            const effective = value.settings && typeof value.settings === 'object' ? value.settings.scope : undefined
+            __confirmedScope = (effective === SCOPE_ALL || effective === SCOPE_PROVIDER) ? effective : want
+            __confirmEpoch += 1
+            __diag.scopePersist = 'ok'
+            delete __diag.scopePersistError
+          } else if (acknowledged && __settingsRevision === value.revision) {
+            // The same revision was already adopted (e.g. by a describe).
+            __diag.scopePersist = 'ok'
+            delete __diag.scopePersistError
+          } else {
+            // A newer confirmation landed while the write was in flight; keep it.
+            __diag.scopePersist = 'stale'
+            __diag.scopePersistError = 'settings state changed while saving; reload required'
+          }
+          __pendingScopeWrites -= 1
+          __finishScopeDisplay()
+          __notify()
+          return true
+        })
+        .catch((error) => {
+          __pendingScopeWrites -= 1
+          __diag.scopePersist = 'error'
+          __diag.scopePersistError = (error && error.message) ? String(error.message) : String(error)
+          __finishScopeDisplay()
+          __notify()
+          return false
+        })
+    }
+
+    /**
+     * Apply + persist the display scope. With a settings controller writes are
+     * serialized in click order, each carrying the last confirmed revision
+     * (never silently retried with a fresh revision). Without one, the legacy
+     * localStorage path stays.
+     */
+    function __setListScope(next) {
+      const want = parseScope(next)
+      const settings = __settingsOf()
+      if (settings && typeof settings.update === 'function') {
+        __pendingScopeWrites += 1
+        __listScope = want
+        __diag.scope = want
+        __notify()
+        const turn = __scopeWriteTail.then(() => __commitScopeWrite(settings, want))
+        __scopeWriteTail = turn.catch(() => false)
+        return turn
+      }
+      __listScope = want
+      __diag.scope = want
+      __notify()
+      writeScope(getStorage(), __listScope)
+      return Promise.resolve(true)
+    }
 
     // --- scoped stylesheet (the one bit of DOM this bundle adds) --------------
 
@@ -854,27 +961,88 @@ window.__ModuleLoader__.load({
     }
 
     function __loadAliases(settings) {
-      Promise.resolve()
+      const seq = ++__describeSeq
+      const epoch = __confirmEpoch
+      return Promise.resolve()
         .then(() => settings.describe())
         .then((response) => {
-          if (!__isOk(response)) return
+          if (!__isOk(response)) return null
+          // A newer describe, a reconnect invalidation, or a confirmed write
+          // makes this response stale: never let it roll state backwards.
+          if (seq !== __describeSeq || epoch !== __confirmEpoch) return null
           const view = __value(response)
           const rows = view && Array.isArray(view.namespaces) ? view.namespaces : []
           // 0.2.0: the entry id carries the section; 0.1.x: the declared section ns.
           const row = rows.find((entry) => entry && (entry.ns === SETTINGS_NS_ENTRY || entry.ns === SETTINGS_NS))
-          const value = row && row.value && typeof row.value === 'object' ? row.value.providerAliases : undefined
-          if (value === undefined || value === null || typeof value !== 'object') return
-          // User entries overlay the built-in map; the built-ins stay as a floor.
-          const merged = Object.assign({}, BUILTIN_ALIASES)
-          for (const key of Object.keys(value)) {
-            const entry = value[key]
-            if (typeof entry === 'string' && entry.length > 0) merged[key] = entry
+          const rowRevision = row && typeof row.revision === 'string' ? row.revision : null
+          if (rowRevision !== null) __settingsRevision = rowRevision
+          const raw = row && row.value && typeof row.value === 'object' ? row.value : {}
+          const value = raw.providerAliases
+          if (value !== undefined && value !== null && typeof value === 'object') {
+            // User entries overlay the built-in map; the built-ins stay as a floor.
+            const merged = Object.assign({}, BUILTIN_ALIASES)
+            for (const key of Object.keys(value)) {
+              const entry = value[key]
+              if (typeof entry === 'string' && entry.length > 0) merged[key] = entry
+            }
+            __aliases = merged
+            __diag.aliasSource = 'settings'
           }
-          __aliases = merged
-          __diag.aliasSource = 'settings'
+          // The profile store is authoritative for the display scope whenever
+          // the row carries one; a pending optimistic click stays visible.
+          if (raw.scope === SCOPE_ALL || raw.scope === SCOPE_PROVIDER) {
+            __confirmedScope = raw.scope
+            if (__pendingScopeWrites === 0) {
+              __listScope = raw.scope
+              __diag.scope = raw.scope
+            }
+          }
           __notify()
+          // First contact only: migrate an explicit legacy localStorage scope
+          // through importOnce (fills missing fields only, ledger prevents
+          // resurrection after a reset). It shares the serialized write queue.
+          const legacy = readLegacyScope(getStorage())
+          if (legacy === null || typeof settings.importOnce !== 'function' || rowRevision === null) return null
+          return __enqueueScopeImport(settings, legacy, seq, epoch, __settingsRevision)
         })
-        .catch(() => { /* keep built-in aliases */ })
+        .catch(() => { /* keep built-in aliases and confirmed state */ })
+    }
+
+    /** Legacy import is a write like any other: serialized behind pending
+     * writes, based on the revision from its own describe, skipped when more
+     * recent state was confirmed or a later describe/reconnect superseded it. */
+    function __enqueueScopeImport(settings, legacy, seq, epoch, baseRevision) {
+      const task = __scopeWriteTail.then(() => {
+        if (seq !== __describeSeq || epoch !== __confirmEpoch) return false
+        if (typeof __settingsRevision !== 'string' || __settingsRevision !== baseRevision) return false
+        if (__pendingScopeWrites > 0) return false
+        return Promise.resolve()
+          .then(() => settings.importOnce(SETTINGS_NS_ENTRY, { scope: legacy }, __settingsRevision))
+          .then((imported) => {
+            if (!__isOk(imported)) return false
+            // A newer confirmation landed while importOnce was in flight: keep it.
+            if (__settingsRevision !== baseRevision) return false
+            const result = __value(imported)
+            const importedRevision = result && typeof result.revision === 'string' ? result.revision : baseRevision
+            const stored = result && result.settings && typeof result.settings === 'object' ? result.settings.scope : undefined
+            __settingsRevision = importedRevision
+            if (stored === SCOPE_ALL || stored === SCOPE_PROVIDER) __confirmedScope = stored
+            __confirmEpoch += 1
+            if (__pendingScopeWrites === 0) {
+              __listScope = __confirmedScope
+              __diag.scope = __confirmedScope
+            }
+            __diag.scopeImport = 'ok'
+            // The legacy copy has been handed over; drop it so later mounts
+            // do not re-submit it (a reset value must not be re-imported).
+            try { const storage = getStorage(); if (storage && typeof storage.removeItem === 'function') storage.removeItem(STORE_KEY) } catch { /* guarded */ }
+            __notify()
+            return true
+          })
+          .catch(() => { /* keep the stored/default scope; legacy stays untouched */ return false })
+      })
+      __scopeWriteTail = task.catch(() => false)
+      return task
     }
 
     /** Kick pending loads once the required controllers are in reach. */
@@ -1243,10 +1411,7 @@ window.__ModuleLoader__.load({
           if (__listScope === SCOPE_PROVIDER) {
             pushItem('scope:all', __t('menu.showAll'), {
               action: () => {
-                __listScope = SCOPE_ALL
-                __diag.scope = __listScope
-                writeScope(getStorage(), __listScope)
-                __notify()
+                __setListScope(SCOPE_ALL)
               },
             })
           }
@@ -1289,18 +1454,8 @@ window.__ModuleLoader__.load({
       footer.push({ id: 'scope:all', label: __t('menu.scope.all') })
       footer.push({ id: 'scope:provider', label: __t('menu.scope.provider') })
       selectedIds.push(__listScope === SCOPE_ALL ? 'scope:all' : 'scope:provider')
-      actions['scope:all'] = () => {
-        __listScope = SCOPE_ALL
-        __diag.scope = __listScope
-        writeScope(getStorage(), __listScope)
-        __notify()
-      }
-      actions['scope:provider'] = () => {
-        __listScope = SCOPE_PROVIDER
-        __diag.scope = __listScope
-        writeScope(getStorage(), __listScope)
-        __notify()
-      }
+      actions['scope:all'] = () => { __setListScope(SCOPE_ALL) }
+      actions['scope:provider'] = () => { __setListScope(SCOPE_PROVIDER) }
 
       const onSelect = (id) => {
         const action = actions[id]
@@ -1380,6 +1535,7 @@ window.__ModuleLoader__.load({
             // Our own namespace changed: allow one fresh describe on next render.
             __aliasLoadQueued = false
             __settings = null // drop the cached handle so describe re-resolves if needed
+            __describeSeq += 1 // invalidate describes/imports started before the change
           }
           __notify()
         })
@@ -1388,6 +1544,7 @@ window.__ModuleLoader__.load({
             __invalidateCatalog(true)
             __aliasLoadQueued = false
             __settings = null
+            __describeSeq += 1 // reconnect invalidates in-flight reads/imports from the old handle
             __notify()
           })
           if (typeof resetDisposer === 'function') disposers.push(resetDisposer)
@@ -1483,6 +1640,7 @@ window.__ModuleLoader__.load({
       modelRows,
       parseScope,
       readScope,
+      readLegacyScope,
       writeScope,
       canSelect,
       BUILTIN_ALIASES,
@@ -1494,6 +1652,37 @@ window.__ModuleLoader__.load({
       LIST_CLASS,
       PICKER_CLASS,
     }
+
+    // Test-only hooks (window.__DSH_TEST__ is set by the logic harness only).
+    try {
+      if (typeof window !== 'undefined' && window.__DSH_TEST__) {
+        window.__cplTest = {
+          __loadAliases,
+          __setListScope,
+          __getScope: () => __listScope,
+          __getRevision: () => __settingsRevision,
+          __getAliases: () => Object.assign({}, __aliases),
+          __setSettings: (settings) => { __settings = settings },
+          __resetForTests() {
+            __settings = null
+            __settingsRevision = undefined
+            __aliasLoadQueued = false
+            __listScope = readScope(getStorage())
+            __confirmedScope = __listScope
+            __confirmEpoch = 0
+            __describeSeq = 0
+            __pendingScopeWrites = 0
+            __scopeWriteTail = Promise.resolve()
+            __diag.scope = __listScope
+            __diag.aliasSource = 'builtin'
+            __aliases = Object.assign({}, BUILTIN_ALIASES)
+            delete __diag.scopeImport
+            delete __diag.scopePersist
+            delete __diag.scopePersistError
+          },
+        }
+      }
+    } catch { /* no window */ }
 
     // The loader gates apply() until \`slots\` exists (to register the right-slot
     // entry). remote.session / remote.settings / remote / sessions / locale are

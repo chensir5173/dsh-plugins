@@ -1,0 +1,11 @@
+{
+  "name": "web",
+  "devDependencies": {
+    "dsh-notify-hub": "link:./old",
+    "dsh-esc-rewind": "link:./old",
+    "keep": "1.0.0"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-mcp-manager": "0.3.0-rc.2"
+  }
+}

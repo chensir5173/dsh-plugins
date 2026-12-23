@@ -2,7 +2,7 @@
 
 ## Why
 
-设置 →「模型」里，每个 provider 的模型目录只能**手动拖动**排序（`dsh-client-ui-settings-models/lib/client.js` 的中文串 `reorderModel: '调整模型顺序'`、`reorderModelHelp: '拖动排序，或使用上下方向键调整顺序。'`）。本机 `codemaker` 一个 provider 就有 54 个模型：想选 `gemini-3.8-flash` 得先在一长串里翻找；改名、加模型之后顺序还会散掉。
+设置 →「模型」里，每个 provider 的模型目录只能**手动拖动**排序（`dsh-client-ui-settings-models/lib/client.js` 的中文串 `reorderModel: '调整模型顺序'`、`reorderModelHelp: '拖动排序，或使用上下方向键调整顺序。'`）。本机 `acme` 一个 provider 就有 54 个模型：想选 `gemini-3.8-flash` 得先在一长串里翻找；改名、加模型之后顺序还会散掉。
 
 模型在 composer 选择器和 `/model` 弹窗里的顺序继承同一份目录：`buildModelCatalog`（`dsh-api-session-controller/lib/index.js:473-520`）按 `ctx.llm.listModels(provider.id)` 的返回顺序组装 `groups[].models`，组内不做字母排序（`dsh-client-ui-model-selection/lib/client.js:1112` 的 `orderModelProviders` 只调整 provider 之间的顺序，注释写明 "model order within each group is unchanged"）。因此「按首字母排序」既没有官方开关，也没有现成插件；唯一稳定的写入通道是官方的 `settingsController.mutate`。
 

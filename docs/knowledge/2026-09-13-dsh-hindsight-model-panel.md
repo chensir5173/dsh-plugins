@@ -93,7 +93,7 @@ AFTER stop running=false pid=null health=unreachable
 start  ok=true code=started ms=46461          ← 冷启动约 46–73s，超时要放宽
 AFTER start running=true pid=18496 health=healthy
 applied: true consistent values
-runtime: deepseek/deepseek-flash @ http://127.0.0.1:15721/v1
+runtime: deepseek/example-small @ http://127.0.0.1:15721/v1
 ```
 
 ## v2.1（同日）：启动路径的「控制台窗口」——机制坐实与 1 个文件的修复

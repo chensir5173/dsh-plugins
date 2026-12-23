@@ -333,14 +333,14 @@ function makeStorage(initial) {
 
 function catalogOf(overrides = {}) {
   const catalog = {
-    default: { provider: 'codemaker', model: 'deepseek-v4-flash' },
-    routableProviders: ['deepseek-official', 'ark', 'codemaker', 'bai', 'openroputer'],
+    default: { provider: 'acme', model: 'deepseek-v4-flash' },
+    routableProviders: ['deepseek-official', 'ark', 'acme', 'bai', 'openrouter'],
     groups: [
       { id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash' }] },
       { id: 'ark', name: 'ARK (Coding Plan)', models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash' }] },
-      { id: 'codemaker', name: 'codemaker', models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash' }] },
+      { id: 'acme', name: 'acme', models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash' }] },
       { id: 'bai', name: 'B.AI', models: [{ id: 'deepseek-v4-flash', name: 'DeepSeek-V4-Flash' }] },
-      { id: 'openroputer', name: 'Open Router', models: [{ id: 'deepseek/deepseek-v4-flash', name: 'DeepSeek: DeepSeek V4 Flash' }] },
+      { id: 'openrouter', name: 'Open Router', models: [{ id: 'deepseek/deepseek-v4-flash', name: 'DeepSeek: DeepSeek V4 Flash' }] },
     ],
     failures: [],
     ...overrides,
@@ -441,7 +441,7 @@ test('follows the profile default when the session never selected a model', asyn
   env.render(compProps('s1', projectionOf(null, null)))
   await env.flush()
   const tree = env.rerender(compProps('s1', projectionOf(null, null)))
-  assert.equal(labelOf(tree).text, 'codemaker')
+  assert.equal(labelOf(tree).text, 'acme')
 })
 
 test('official provider shows office via the built-in alias', async () => {
@@ -497,7 +497,7 @@ test('user aliases from the settings namespace override built-in and display nam
   const describe = async () => ({
     ok: true,
     value: {
-      namespaces: [{ ns: SETTINGS_NS, value: { providerAliases: { codemaker: 'cm' } } }],
+      namespaces: [{ ns: SETTINGS_NS, value: { providerAliases: { acme: 'cm' } } }],
     },
   })
   const env = boot({
@@ -506,7 +506,7 @@ test('user aliases from the settings namespace override built-in and display nam
       settings: { describe },
     },
   })
-  const route = { provider: 'codemaker', model: 'deepseek-v4-flash' }
+  const route = { provider: 'acme', model: 'deepseek-v4-flash' }
   env.render(compProps('s1', projectionOf(route)))
   await env.flush()
   const tree = env.rerender(compProps('s1', projectionOf(route)))
@@ -658,8 +658,8 @@ test('pure: resolveRoute follows next -> lastUsed -> default', () => {
   const last = { provider: 'bai', model: 'm' }
   assert.equal(pure.resolveRoute({ next, lastUsed: last }, catalog), next)
   assert.equal(pure.resolveRoute({ next: null, lastUsed: last }, catalog), last)
-  assert.equal(pure.resolveRoute({ next: null, lastUsed: null }, catalog).provider, 'codemaker')
-  assert.equal(pure.resolveRoute(null, catalog).provider, 'codemaker')
+  assert.equal(pure.resolveRoute({ next: null, lastUsed: null }, catalog).provider, 'acme')
+  assert.equal(pure.resolveRoute(null, catalog).provider, 'acme')
   assert.equal(pure.resolveRoute({ next: null, lastUsed: null }, null), null)
 })
 
@@ -793,7 +793,7 @@ test('picker: provider pane lists advertised providers in catalog order', async 
   tree = env.rerender(compProps('s1', projectionOf(SESS)))
   const ids = itemsOf(tree).map((entry) => entry.id).filter((id) => id.startsWith('provider:'))
   assert.deepEqual(ids, [
-    'provider:deepseek-official', 'provider:ark', 'provider:codemaker', 'provider:bai', 'provider:openroputer',
+    'provider:deepseek-official', 'provider:ark', 'provider:acme', 'provider:bai', 'provider:openrouter',
   ])
   const ark = itemById(tree, 'provider:ark')
   assert.match(textOf(ark.label), /ARK/)
@@ -868,7 +868,7 @@ test('picker: choosing another provider without a default there writes its first
 test('picker: choosing the same provider keeps the current model', async () => {
   const env = pickerBoot({
     catalog: () => catalogOf({
-      default: { provider: 'codemaker', model: 'deepseek-v4-flash' },
+      default: { provider: 'acme', model: 'deepseek-v4-flash' },
       groups: [
         { id: 'ark', name: 'ARK', models: [{ id: 'ark-one', name: 'Ark One' }, { id: 'ark-two', name: 'Ark Two' }] },
       ],
@@ -1128,9 +1128,9 @@ test('picker: choosing a model writes the pair and closes the menu', async () =>
   let tree = await openPicker(env)
   selectItem(tree, 'model')
   tree = env.rerender(compProps('s1', projectionOf(SESS)))
-  selectItem(tree, 'model:codemaker:deepseek-v4-flash')
+  selectItem(tree, 'model:acme:deepseek-v4-flash')
   await env.flush()
-  assert.deepEqual(env.writes, [{ sessionId: 's1', provider: 'codemaker', model: 'deepseek-v4-flash' }])
+  assert.deepEqual(env.writes, [{ sessionId: 's1', provider: 'acme', model: 'deepseek-v4-flash' }])
   tree = env.rerender(compProps('s1', projectionOf(SESS)))
   assert.equal(menuProps(tree).open, false, 'the menu closed after a successful write')
 })
@@ -1143,7 +1143,7 @@ test('picker: the entry reports busy while a write is in flight', async () => {
   let tree = await openPicker(env)
   selectItem(tree, 'model')
   tree = env.rerender(compProps('s1', projectionOf(SESS)))
-  selectItem(tree, 'model:codemaker:deepseek-v4-flash')
+  selectItem(tree, 'model:acme:deepseek-v4-flash')
   await env.flush()
   tree = env.rerender(compProps('s1', projectionOf(SESS)))
   assert.equal(buttonOf(tree).props['aria-busy'], true)
@@ -1161,7 +1161,7 @@ test('picker: a rejected write shows the error indicator and keeps the route', a
   let tree = await openPicker(env)
   selectItem(tree, 'model')
   tree = env.rerender(compProps('s1', projectionOf(SESS)))
-  selectItem(tree, 'model:codemaker:deepseek-v4-flash')
+  selectItem(tree, 'model:acme:deepseek-v4-flash')
   await env.flush()
   tree = env.rerender(compProps('s1', projectionOf(SESS)))
   const label = labelOf(tree)
@@ -1268,11 +1268,11 @@ test('pure: providerRows and modelRows shape the two levels', () => {
     failures: [{ id: 'bai', name: 'B.AI', message: 'boom' }],
     groups: [
       { id: 'ark', name: 'ARK', models: [{ id: 'a1', name: 'A1' }, { id: 'a2', name: 'A2' }] },
-      { id: 'codemaker', name: 'codemaker', models: [{ id: 'c1', name: 'C1' }] },
+      { id: 'acme', name: 'acme', models: [{ id: 'c1', name: 'C1' }] },
     ],
   })
   const rows = pure.providerRows(catalog, 'ark', {})
-  assert.deepEqual(rows.map((row) => row.id), ['ark', 'codemaker', 'bai'])
+  assert.deepEqual(rows.map((row) => row.id), ['ark', 'acme', 'bai'])
   assert.equal(rows[0].current, true)
   assert.equal(rows[2].disabled, true)
   assert.equal(rows[2].failure, 'boom')
@@ -1281,7 +1281,7 @@ test('pure: providerRows and modelRows shape the two levels', () => {
   assert.equal(withGhost[0].synthetic, true)
 
   const all = pure.modelRows(catalog, { provider: 'ark', model: 'a2' }, 'all', {})
-  assert.deepEqual(all.filter((row) => row.kind === 'heading').map((row) => row.id), ['heading:ark', 'heading:codemaker'])
+  assert.deepEqual(all.filter((row) => row.kind === 'heading').map((row) => row.id), ['heading:ark', 'heading:acme'])
   assert.equal(all.find((row) => row.id === 'model:ark:a2').selected, true)
   const only = pure.modelRows(catalog, { provider: 'ark', model: 'a2' }, 'provider', {})
   assert.deepEqual(only.map((row) => row.id), ['model:ark:a1', 'model:ark:a2'])
@@ -1363,10 +1363,15 @@ test('capability audit: the only state-changing call is session.selectModel', ()
   assert.ok(!/#[0-9a-fA-F]{3,8}/.test(clientSource), 'no hex colour literals')
   assert.ok(!clientSource.includes('rgb('), 'no rgb() colour literals')
   assert.ok(!clientSource.includes('hsl('), 'no hsl() colour literals')
-  // Writes to settings (update/replace/mutate) are forbidden too.
-  for (const token of ['settings.mutate', 'settings.update', 'settings.replace']) {
+  // A07: the display scope is a profile preference persisted through the
+  // feature-settings bridge with the last read revision. That one update call
+  // site is the only settings write; replace/mutate stay forbidden.
+  for (const token of ['settings.mutate', 'settings.replace']) {
     assert.ok(!clientSource.includes(token), `client must not write settings via ${token}`)
   }
+  const settingsUpdates = codeOnly.match(/\.settings\.update\(/g) || codeOnly.match(/settings\.update\(/g) || []
+  assert.equal(settingsUpdates.length, 1, 'exactly one settings.update call site (scope preference)')
+  assert.ok(codeOnly.includes('settings.update(SETTINGS_NS_ENTRY, { scope: want }, __settingsRevision)'), 'scope write carries the read revision')
 })
 
 // --- run ---------------------------------------------------------------------

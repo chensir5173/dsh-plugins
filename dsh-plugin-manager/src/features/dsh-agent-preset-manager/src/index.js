@@ -49,6 +49,9 @@ import {
   loadState,
   createOperations,
   createRuntimeProbe,
+  createEnabledStore,
+  currentEnabledIds,
+  hasConfigHost,
   runCommand,
 } from './host-core.js'
 
@@ -419,11 +422,15 @@ function adoptRegistry(ctx, runtime, onReady) {
   return false
 }
 
-/** Re-declare everything state.json remembers (nothing is enabled on first run). */
+/** Re-declare everything the profile's enabled set remembers (nothing is enabled on first run). */
 async function restoreEnabled(core) {
   const { deps, runtime } = core
   const report = { attempted: 0, restored: [], failed: [] }
-  const ids = core.loadState().state.enabled.slice()
+  const es = core.enabledStore || null
+  if (es && es.ready) {
+    try { await es.ready } catch { /* the ready promise already records its own failure */ }
+  }
+  const ids = currentEnabledIds(core).slice()
   const opsApi = createOperations(deps)
   for (const id of ids) {
     // A healing pass must not re-declare what this runtime already holds: the
@@ -444,10 +451,15 @@ async function restoreEnabled(core) {
   return report
 }
 
-export function apply(ctx) {
+export function apply(ctx, config, host) {
   const deps = makeDeps(ctx)
   const runtime = createRuntimeProbe(ctx, null)
   deps.runtime = runtime
+  // Mounted through builtin-features: the third argument is the host context
+  // { store, profileDir, featureId }. With a real config store the enabled set
+  // lives in this profile's config center; without one (older hosts, unit
+  // tests) the legacy state.json path below stays in force.
+  if (hasConfigHost(host)) deps.enabledStore = createEnabledStore(deps, host)
 
   const boot = { errors: [] }
   let restoreReport = null
@@ -461,6 +473,7 @@ export function apply(ctx) {
     deps,
     runtime,
     home: () => deps.home,
+    enabledStore: deps.enabledStore || null,
     loadState: () => {
       try {
         return loadState(deps, deps.home)
@@ -550,6 +563,8 @@ export function apply(ctx) {
   return {
     /** Diagnostics for the panel's empty state and for tests. */
     describe() {
+      const es = core.enabledStore || null
+      const errors = boot.errors.concat(es && es.error ? [es.error] : [])
       return {
         plugin: PLUGIN_ID,
         home: deps.home,
@@ -559,7 +574,8 @@ export function apply(ctx) {
         handles: [...runtime.handles.keys()],
         restore: restoreReport,
         restorePending: !restoreSettled,
-        errors: boot.errors.slice(),
+        errors,
+        ...(es ? { storage: { mode: 'config', featureId: es.featureId, writable: es.writable, error: es.error, imported: es.imported } } : {}),
       }
     },
   }

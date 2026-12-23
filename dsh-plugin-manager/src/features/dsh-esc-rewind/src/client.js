@@ -238,6 +238,9 @@ window.__ModuleLoader__.load({
     var __deleteModeLoaded = false
     /** Lazy handle to the client remote.settings controller. */
     var __settings = null
+    // Revision of the settings snapshot last read from disk; writes carry it as
+    // the edit baseline (expectedRevision) and never re-read it to overwrite.
+    var __deleteModeRevision = undefined
     /** Whether the settings/document-updated subscription was established. */
     var __settingsEventsBound = false
     /** Subscribers notified when the delete-mode switch changes (header icons). */
@@ -1557,6 +1560,7 @@ window.__ModuleLoader__.load({
     /** Read the delete-mode switch from remote.settings (falls back to false). */
     async function loadDeleteMode() {
       __deleteMode = false
+      __deleteModeRevision = undefined
       try {
         const settings = __settings
         if (!settings || typeof settings.describe !== 'function') {
@@ -1567,6 +1571,7 @@ window.__ModuleLoader__.load({
         const namespaces = view && Array.isArray(view.namespaces) ? view.namespaces : []
         const row = namespaces.find((entry) => entry && entry.ns === SETTINGS_NS)
         const value = row && row.value && typeof row.value === 'object' ? row.value[SETTINGS_FIELD] : undefined
+        __deleteModeRevision = row && typeof row.revision === 'string' ? row.revision : undefined
         __deleteMode = value === true
         __deleteModeLoaded = true
         __diag.deleteMode = __deleteMode
@@ -1592,7 +1597,8 @@ window.__ModuleLoader__.load({
         if (!settings || typeof settings.update !== 'function') {
           throw new Error('settings-unavailable')
         }
-        unwrapResult(await settings.update(SETTINGS_NS, { [SETTINGS_FIELD]: want }, undefined))
+        const result = unwrapResult(await settings.update(SETTINGS_NS, { [SETTINGS_FIELD]: want }, __deleteModeRevision))
+        if (result && typeof result === 'object' && typeof result.revision === 'string') __deleteModeRevision = result.revision
         __deleteMode = want
         __deleteModeLoaded = true
         __diag.deleteMode = __deleteMode
@@ -2699,6 +2705,9 @@ window.__ModuleLoader__.load({
             fetchOrphans, stopOrphans, rescueOrphan, stopResultText, orphansPanel: OrphansPanel,
             disposeVisible, notifyDisposeListeners, readRemoteSettings, unwrapResult,
             getSettings: () => __settings,
+            setSettingsForTests: (settings) => { __settings = settings },
+            getDeleteModeForTests: () => __deleteMode,
+            getRevisionForTests: () => __deleteModeRevision,
           },
         }
       } catch { /* no window */ }

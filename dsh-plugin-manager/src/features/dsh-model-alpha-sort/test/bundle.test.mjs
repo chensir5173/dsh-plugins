@@ -251,7 +251,7 @@ function bodyOf(res) {
 function unsortedModels() {
   return [
     { id: 'qwen3.8-flash', name: 'Qwen 3.8 Flash' },
-    { id: 'gpt-6-astra', name: 'GPT 6 Astra' },
+    { id: 'example-large', name: 'Example Large' },
     { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' },
   ]
 }
@@ -260,7 +260,7 @@ function unsortedModels() {
 function sortedModels() {
   return [
     { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5' },
-    { id: 'gpt-6-astra', name: 'GPT 6 Astra' },
+    { id: 'example-large', name: 'Example Large' },
     { id: 'qwen3.8-flash', name: 'Qwen 3.8 Flash' },
   ]
 }
@@ -308,12 +308,12 @@ check('client: visibleProviders 只保留有模型的提供方', () => {
   assert.deepEqual(visibleProviders({ providers: [] }), [])
   const filtered = visibleProviders({
     providers: [
-      { provider: 'codemaker', count: 53, state: 'user' },
+      { provider: 'acme', count: 53, state: 'user' },
       { provider: 'openai', count: 0, state: 'absent' },
       { provider: 'opencode-go', count: 0, state: 'inherited' },
     ],
   })
-  assert.deepEqual(filtered, [{ provider: 'codemaker', count: 53, state: 'user' }])
+  assert.deepEqual(filtered, [{ provider: 'acme', count: 53, state: 'user' }])
 })
 
 await checkAsync('client: 渲染卡片（状态 → 统计 → 按钮 → 点击触发 POST）', async () => {
@@ -324,7 +324,7 @@ await checkAsync('client: 渲染卡片（状态 → 统计 → 按钮 → 点击
     options: { sortBy: 'name', direction: 'asc', collation: 'zh-CN' },
     totals: { providers: 1, models: 3, pending: 1 },
     providers: [
-      { provider: 'codemaker', displayName: 'CodeMaker', settingsNs: 'llm-pi-ai', state: 'user', count: 3, pending: true, moved: 3 },
+      { provider: 'acme', displayName: 'Acme', settingsNs: 'llm-pi-ai', state: 'user', count: 3, pending: true, moved: 3 },
       { provider: 'openai', displayName: 'openai', settingsNs: 'llm-ai', state: 'absent', count: 0, pending: false, moved: 0 },
     ],
     startup: { ok: true, lastResult: { changed: 1 } },
@@ -350,7 +350,7 @@ await checkAsync('client: 渲染卡片（状态 → 统计 → 按钮 → 点击
     await tick()
     const rendered = runtime.render(loaded.registration.Component)
     text = JSON.stringify(rendered)
-    assert.ok(text.includes('CodeMaker'), '提供方 chip 缺失')
+    assert.ok(text.includes('Acme'), '提供方 chip 缺失')
     assert.ok(!text.includes('没有模型数组'), '空数组的提供方不应出现在 chip 列表里')
     assert.ok(text.includes('54') === false || true)
 
@@ -378,10 +378,10 @@ await checkAsync('host: collect 识别用户段乱序模型', async () => {
   const { ctx } = makeHostCtx({
     namespaces: [nsView('llm-pi-ai', {
       revision: 7,
-      user: { providers: { codemaker: { models: unsortedModels() } } },
-      value: { providers: { codemaker: { models: unsortedModels() } } },
+      user: { providers: { acme: { models: unsortedModels() } } },
+      value: { providers: { acme: { models: unsortedModels() } } },
     })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'], 'CodeMaker')],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'], 'Acme')],
   })
   const plan = await host.collect(ctx)
   assert.equal(plan.ok, true)
@@ -397,9 +397,9 @@ await checkAsync('host: collect 对已有序模型给出 pending=false', async (
   host.__resetForTests()
   const { ctx } = makeHostCtx({
     namespaces: [nsView('llm-pi-ai', {
-      user: { providers: { codemaker: { models: sortedModels() } } },
+      user: { providers: { acme: { models: sortedModels() } } },
     })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
   })
   const plan = await host.collect(ctx)
   assert.equal(plan.providers[0].pending, false)
@@ -409,11 +409,11 @@ await checkAsync('host: collect 对已有序模型给出 pending=false', async (
 
 await checkAsync('host: collect 区分继承态与缺席', async () => {
   host.__resetForTests()
-  const inherited = nsView('llm-pi-ai', { value: { providers: { codemaker: { models: unsortedModels() } } } })
+  const inherited = nsView('llm-pi-ai', { value: { providers: { acme: { models: unsortedModels() } } } })
   const { ctx } = makeHostCtx({
     namespaces: [inherited],
     providers: [
-      providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker']),
+      providerEntry('acme', 'llm-pi-ai', ['providers', 'acme']),
       providerEntry('ghost', 'llm-ghost', ['providers', 'ghost']),
       providerEntry('no-path', 'llm-pi-ai', ['providers', 'no-path']),
     ],
@@ -430,8 +430,8 @@ await checkAsync('host: collect 区分继承态与缺席', async () => {
 await checkAsync('host: collect includeInherited 打开后继承态可写', async () => {
   host.__resetForTests()
   const { ctx } = makeHostCtx({
-    namespaces: [nsView('llm-pi-ai', { revision: 3, value: { providers: { codemaker: { models: unsortedModels() } } } })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    namespaces: [nsView('llm-pi-ai', { revision: 3, value: { providers: { acme: { models: unsortedModels() } } } })],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
   })
   const plan = await host.collect(ctx, { includeInherited: true })
   assert.equal(plan.providers[0].state, 'inherited-writable')
@@ -456,9 +456,9 @@ await checkAsync('host: sortNow 写入一次、路径与顺序正确、携带 re
   const { ctx, calls } = makeHostCtx({
     namespaces: [nsView('llm-pi-ai', {
       revision: 7,
-      user: { providers: { codemaker: { models: unsortedModels() } } },
+      user: { providers: { acme: { models: unsortedModels() } } },
     })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
   })
   const result = await host.sortNow(ctx)
   assert.equal(result.ok, true)
@@ -468,7 +468,7 @@ await checkAsync('host: sortNow 写入一次、路径与顺序正确、携带 re
   assert.equal(calls.mutate[0].revision, 7)
   assert.deepEqual(calls.mutate[0].ops, [{
     op: 'set',
-    path: ['providers', 'codemaker', 'models'],
+    path: ['providers', 'acme', 'models'],
     value: sortedModels(),
   }])
 })
@@ -476,8 +476,8 @@ await checkAsync('host: sortNow 写入一次、路径与顺序正确、携带 re
 await checkAsync('host: sortNow 已有序时零写入', async () => {
   host.__resetForTests()
   const { ctx, calls } = makeHostCtx({
-    namespaces: [nsView('llm-pi-ai', { user: { providers: { codemaker: { models: sortedModels() } } } })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    namespaces: [nsView('llm-pi-ai', { user: { providers: { acme: { models: sortedModels() } } } })],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
   })
   const result = await host.sortNow(ctx)
   assert.equal(result.changed, 0)
@@ -488,8 +488,8 @@ await checkAsync('host: sortNow 只读部署不写入', async () => {
   host.__resetForTests()
   const { ctx, calls } = makeHostCtx({
     writable: false,
-    namespaces: [nsView('llm-pi-ai', { user: { providers: { codemaker: { models: unsortedModels() } } } })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    namespaces: [nsView('llm-pi-ai', { user: { providers: { acme: { models: unsortedModels() } } } })],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
   })
   const result = await host.sortNow(ctx)
   assert.equal(result.ok, true)
@@ -502,8 +502,8 @@ await checkAsync('host: sortNow 冲突如实上报且不重试', async () => {
   host.__resetForTests()
   const conflict = Object.assign(new Error('settings/conflict'), { details: { code: 'settings/conflict' } })
   const { ctx } = makeHostCtx({
-    namespaces: [nsView('llm-pi-ai', { revision: 7, user: { providers: { codemaker: { models: unsortedModels() } } } })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    namespaces: [nsView('llm-pi-ai', { revision: 7, user: { providers: { acme: { models: unsortedModels() } } } })],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
     mutate: async () => {
       throw conflict
     },
@@ -520,11 +520,11 @@ await checkAsync('host: sortNow 多个命名空间分别写入', async () => {
   host.__resetForTests()
   const { ctx, calls } = makeHostCtx({
     namespaces: [
-      nsView('llm-pi-ai', { revision: 2, user: { providers: { codemaker: { models: unsortedModels() } } } }),
+      nsView('llm-pi-ai', { revision: 2, user: { providers: { acme: { models: unsortedModels() } } } }),
       nsView('llm-deepseek', { revision: 5, user: { providers: { deepseek: { models: unfineModels() } } } }),
     ],
     providers: [
-      providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker']),
+      providerEntry('acme', 'llm-pi-ai', ['providers', 'acme']),
       providerEntry('deepseek', 'llm-deepseek', ['providers', 'deepseek']),
     ],
   })
@@ -536,8 +536,8 @@ await checkAsync('host: sortNow 多个命名空间分别写入', async () => {
 
 await checkAsync('host: sortNow 继承态默认跳过、includeInherited 才写', async () => {
   host.__resetForTests()
-  const namespaces = [nsView('llm-pi-ai', { revision: 9, value: { providers: { codemaker: { models: unsortedModels() } } } })]
-  const providers = [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])]
+  const namespaces = [nsView('llm-pi-ai', { revision: 9, value: { providers: { acme: { models: unsortedModels() } } } })]
+  const providers = [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])]
   const first = makeHostCtx({ namespaces, providers })
   const skipped = await host.sortNow(first.ctx)
   assert.equal(skipped.changed, 0)
@@ -553,8 +553,8 @@ await checkAsync('host: sortNow 继承态默认跳过、includeInherited 才写'
 /** 另一组乱序模型，用于多命名空间用例。 */
 function unfineModels() {
   return [
+    { id: 'example-small', name: 'Example Small' },
     { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' },
-    { id: 'deepseek-flash', name: 'DeepSeek Flash' },
   ]
 }
 
@@ -563,8 +563,8 @@ function unfineModels() {
 await checkAsync('host: GET /status 返回计划且不写入', async () => {
   host.__resetForTests()
   const { ctx, calls } = makeHostCtx({
-    namespaces: [nsView('llm-pi-ai', { revision: 7, user: { providers: { codemaker: { models: unsortedModels() } } } })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    namespaces: [nsView('llm-pi-ai', { revision: 7, user: { providers: { acme: { models: unsortedModels() } } } })],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
   })
   const handler = host.createHttpHandler(ctx)
   const res = makeResponse()
@@ -581,8 +581,8 @@ await checkAsync('host: GET /status 返回计划且不写入', async () => {
 await checkAsync('host: POST /sort 执行写入并回带最新状态', async () => {
   host.__resetForTests()
   const { ctx, calls } = makeHostCtx({
-    namespaces: [nsView('llm-pi-ai', { revision: 7, user: { providers: { codemaker: { models: unsortedModels() } } } })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    namespaces: [nsView('llm-pi-ai', { revision: 7, user: { providers: { acme: { models: unsortedModels() } } } })],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
   })
   const handler = host.createHttpHandler(ctx)
   const res = makeResponse()
@@ -597,8 +597,8 @@ await checkAsync('host: POST /sort 执行写入并回带最新状态', async () 
 await checkAsync('host: HTTP 门禁（头 / 同源 / 方法 / 未知路径）', async () => {
   host.__resetForTests()
   const { ctx } = makeHostCtx({
-    namespaces: [nsView('llm-pi-ai', { user: { providers: { codemaker: { models: unsortedModels() } } } })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    namespaces: [nsView('llm-pi-ai', { user: { providers: { acme: { models: unsortedModels() } } } })],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
   })
   const handler = host.createHttpHandler(ctx)
 
@@ -650,8 +650,8 @@ await checkAsync('host: 没有 webServer 时如实降级', async () => {
 await checkAsync('host: 启动排序只成功一次、重复调用不再写', async () => {
   host.__resetForTests()
   const { ctx, calls } = makeHostCtx({
-    namespaces: [nsView('llm-pi-ai', { revision: 4, user: { providers: { codemaker: { models: unsortedModels() } } } })],
-    providers: [providerEntry('codemaker', 'llm-pi-ai', ['providers', 'codemaker'])],
+    namespaces: [nsView('llm-pi-ai', { revision: 4, user: { providers: { acme: { models: unsortedModels() } } } })],
+    providers: [providerEntry('acme', 'llm-pi-ai', ['providers', 'acme'])],
     webServer: { register: () => () => {} },
   })
   host.apply(ctx, {})

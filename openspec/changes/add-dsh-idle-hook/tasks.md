@@ -48,9 +48,9 @@
 - [x] 6.2 `notify-windows.ps1`（PowerShell 原生通知）
 - [x] 6.3 `notify-bark.py` / `notify-ntfy.sh`（手机推送，服务端地址与密钥走环境变量）
 - [x] 6.4 `notify-webhook.sh`（飞书/企业微信/钉钉/Telegram/Slack 的 webhook 形态）
-- [x] 6.5 `private/notify-popo.py`（网易 POPO：`notify.nie.netease.com` 与 `int.notify.nie.netease.com`，`X-Notify-AccessKey` 与收件人走环境变量，Python 3）
+- [x] 6.5 `private/notify-chat.py`（聊天渠道：自定义通知网关，地址形如 `https://notify.example.com/api/v1/messages` 与 `https://notify.internal.example.com/api/v1/messages`（虚构示例），`X-Notify-AccessKey` 与收件人走环境变量，Python 3）
 - [x] 6.6 `notify-router.py`（按 `reason` 分流到不同通道）+ `examples/README.md`（每条示例怎么填进规则表单）
-- [x] 6.7 验证：在本机用 6.1 的配置点「试跑」，观察系统提示音与通知出现；`python3 examples/private/notify-popo.py --dry-run` 能打印将要发送的 payload（不真的发）
+- [x] 6.7 验证：在本机用 6.1 的配置点「试跑」，观察系统提示音与通知出现；`python3 examples/private/notify-chat.py --dry-run` 能打印将要发送的 payload（不真的发）
 
 ## 7. 文档
 

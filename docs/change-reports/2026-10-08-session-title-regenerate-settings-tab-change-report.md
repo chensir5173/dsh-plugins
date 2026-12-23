@@ -16,7 +16,7 @@ desktop（0.2.0-rc.2）点「重新生成标题」直接失败，提示（截图
 |---|---|---|
 | 映射 | pi-ai 适配器把上游 `finish_reason: length` 映射成 `{ kind: 'max-tokens' }`（`…\@deepseek-ai\dsh-llm-pi-ai\lib\index.js:1422`） | 插件 `src/index.js` 收到该 kind 就抛「title output reached maxTokens」 |
 | 预算 | 插件原 `DEFAULTS.maxOutputTokens = 100` | 思考一旦开跑，思考 token 与标题**共享** 100 |
-| 路由 | desktop 走 codemaker（openai-responses）⇒ `dsh-llm-pi-ai`；pi-ai **不识别 `purpose`**（全文件 0 命中） | 适配器里 `purpose === 'session-title' ? 'off'`（`dsh-llm-deepseek\lib\index.js:1694`）的「强制关思考」**不生效** |
+| 路由 | desktop 走 acme（openai-responses）⇒ `dsh-llm-pi-ai`；pi-ai **不识别 `purpose`**（全文件 0 命中） | 适配器里 `purpose === 'session-title' ? 'off'`（`dsh-llm-deepseek\lib\index.js:1694`）的「强制关思考」**不生效** |
 | 语义 | pi-ai `:1675` `const enabledReasoning = reasoning === 'off' ? void 0 : reasoning`（注释 `:1710-1721` 明说） | 插件发的 `reasoningEffort: 'off'` 被翻成「**省略 reasoning 字段**」⇒ 上游默认开思考时照样思考 |
 | 能力面 | DSH llm 层没有独立 thinking 字段（`dsh-llm\lib\index.js:2169-2194` `resolveCallWithInfo`） | 「思考开关」在插件层只能实现为「发 / 不发 `reasoningEffort`」 |
 

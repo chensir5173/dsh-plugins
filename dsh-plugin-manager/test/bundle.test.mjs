@@ -14,8 +14,8 @@ check('generated bundle contains exactly one __ModuleLoader__.load registration 
   assert.equal((src.match(/^window\.__ModuleLoader__\.load\(\{$/gm) || []).length, 1)
   assert.ok(src.includes("id: 'dsh-plugin-manager'"))
 })
-check('all 10 built-in feature clients are embedded in the single bundle', () => {
-  for (const id of ['agent-preset-manager','composer-history-recall','composer-provider-label','esc-rewind','model-alpha-sort','notify-hub','session-time-bucket','session-title-regenerate','sidebar-footer-stack','terminal-font']) assert.ok(src.includes(JSON.stringify(id) + ': (require) => {'), id)
+check('all 11 built-in feature clients are embedded in the single bundle', () => {
+  for (const id of ['agent-preset-manager','composer-history-recall','composer-provider-label','esc-rewind','model-alpha-sort','notify-hub','session-time-bucket','session-title-regenerate','sidebar-footer-stack','terminal-font','ai-quota-guard']) assert.ok(src.includes(JSON.stringify(id) + ': (require) => {'), id)
 })
 check('bundle materializes in the module-loader shim and apply registers settings section + private tab slot', async () => {
   const loaded = []; const window = { __DSH_TEST__: true, __ModuleLoader__: { load: (r) => loaded.push(r) } }
@@ -56,8 +56,11 @@ check('bundle is built from template; batchTargetsOf computes actionable selecti
 })
 check('client.js is up to date with template + features (run tools/build-builtin-client.mjs)', () => {
   const { spawnSync } = require('node:child_process')
-  const r = spawnSync(process.execPath, [path.join(root, 'tools', 'build-builtin-client.mjs'), '--check'], { encoding: 'utf8' })
-  assert.equal(r.status, 0, r.stderr || r.stdout)
+  // Inherit stdio so the child check works both in normal terminals and in
+  // sandboxes that deny anonymous pipe creation for grandchildren; the check
+  // output stays in the test log and a non-zero/missing status still fails.
+  const r = spawnSync(process.execPath, [path.join(root, 'tools', 'build-builtin-client.mjs'), '--check'], { stdio: 'inherit' })
+  assert.equal(r.status, 0)
 })
 for (const [name, fn] of queue) { try { await fn(); passed++; console.log('ok -', name) } catch (e) { failures.push([name, e]); console.log('FAIL -', name, '::', e.message) } }
 console.log('\n' + passed + ' bundle checks passed'); if (failures.length) { console.log(failures.length + ' failing'); process.exit(1) }

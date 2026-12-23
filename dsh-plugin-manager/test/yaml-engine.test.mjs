@@ -10,7 +10,7 @@
 // client half stayed loaded, and the panel could only show the JSON-parse error of a 404 with
 // an empty body. All seven manager suites stayed green through it because every one of them
 // injects a FAKE engine: nothing ever built a real schema. This file closes that gap —
-// both API shapes, the machine's real js-yaml when one is reachable, and the real apply()
+// both API shapes, the repository's owned js-yaml fixture, and the real apply()
 // against throwaway profiles whose js-yaml is v5-shaped or outright unrecognisable.
 //
 // Run: node dsh-plugin-manager/test/yaml-engine.test.mjs
@@ -150,65 +150,50 @@ await test('an unrecognisable js-yaml becomes a readable error, never a throw fr
   assert.equal(buildPatchSchema(undefined).schema, null)
 })
 
-// --- the machine's real js-yaml, when there is one ---------------------------
+// --- the repo fixture js-yaml, isolated from every real profile ---------------
+//
+// The real js-yaml used to be resolved from $DSH_HOME / os.homedir() profiles,
+// which may be absent (SKIP) or may be the developer's live profile. The fixture
+// under test/fixtures is a pinned copy of the public js-yaml runtime (MIT), and
+// the legacy patch is synthetic, so these checks always run and never touch a
+// real profile.
 
-const realHome = process.env.DSH_HOME && process.env.DSH_HOME.trim() !== ''
-  ? process.env.DSH_HOME.trim()
-  : path.join(os.homedir(), '.dsh')
+const fixtureYamlDir = path.join(here, 'fixtures', 'js-yaml')
+const fixturePatch = path.join(here, 'fixtures', 'legacy-profile', 'cordis.patch.yml')
 
-function loadRealYaml() {
-  for (const name of ['desktop', 'web']) {
-    const pkgFile = path.join(realHome, 'profiles', name, 'package.json')
-    if (!fs.existsSync(pkgFile)) continue
-    try {
-      const req = createRequire(pkgFile)
-      const api = req('js-yaml')
-      if (!api || typeof api.load !== 'function' || typeof api.dump !== 'function') continue
-      let dir = path.dirname(req.resolve('js-yaml'))
-      let version = null
-      for (let i = 0; i < 8 && dir && dir !== path.dirname(dir); i += 1) {
-        const meta = path.join(dir, 'package.json')
-        if (fs.existsSync(meta)) {
-          const json = JSON.parse(fs.readFileSync(meta, 'utf8'))
-          if (json && json.name === 'js-yaml') { version = json.version; break }
-        }
-        dir = path.dirname(dir)
-      }
-      return { api, profileName: name, version }
-    } catch { /* try the next profile */ }
+function loadFixtureYaml() {
+  const req = createRequire(path.join(fixtureYamlDir, 'package.json'))
+  const api = req('js-yaml')
+  const version = JSON.parse(fs.readFileSync(path.join(fixtureYamlDir, 'package.json'), 'utf8')).version
+  if (!api || typeof api.load !== 'function' || typeof api.dump !== 'function') {
+    throw new Error('repo js-yaml fixture is not loadable from ' + fixtureYamlDir)
   }
-  return null
+  return { api, version }
 }
 
-const real = loadRealYaml()
-if (!real) {
-  console.log(`SKIP - no js-yaml reachable under ${realHome}/profiles (the stub checks above still ran)`)
-} else {
-  await test(`the real js-yaml ${real.version || '?'} (profile: ${real.profileName}) is recognised and round-trips !!js`, () => {
-    const probe = probeYamlEngine(real.api)
-    assert.equal(probe.ok, true, probe.error || '')
-    assert.equal(probe.flavor, typeof real.api.Type === 'function' ? 'type-extend' : 'define-tag',
-      'the flavour follows the API actually present')
-    const engine = makeYamlEngine(real.api)
-    const doc = [{ id: 'dsh-x', insert: [{ id: 'row-y', config: { flag: { __jsExpr: 'process.env.DSH_FLAG' }, plain: 'v', num: 3 } }] }]
-    const text = engine.dumpText(doc)
-    assert.match(text, /!!js process\.env\.DSH_FLAG/, 'the !!js scalar is written as a tag, not as a mapping')
-    assert.deepEqual(engine.loadText(text), doc, 'and it comes back as the same rows object')
-  })
+const fixture = loadFixtureYaml()
+await test(`the repo fixture js-yaml ${fixture.version} is recognised and round-trips !!js`, () => {
+  const probe = probeYamlEngine(fixture.api)
+  assert.equal(probe.ok, true, probe.error || '')
+  assert.equal(probe.flavor, typeof fixture.api.Type === 'function' ? 'type-extend' : 'define-tag',
+    'the flavour follows the API actually present')
+  const engine = makeYamlEngine(fixture.api)
+  const doc = [{ id: 'dsh-x', insert: [{ id: 'row-y', config: { flag: { __jsExpr: 'process.env.DSH_FLAG' }, plain: 'v', num: 3 } }] }]
+  const text = engine.dumpText(doc)
+  assert.match(text, /!!js process\.env\.DSH_FLAG/, 'the !!js scalar is written as a tag, not as a mapping')
+  assert.deepEqual(engine.loadText(text), doc, 'and it comes back as the same rows object')
+})
 
-  const realPatch = path.join(realHome, 'profiles', real.profileName, 'cordis.patch.yml')
-  if (!fs.existsSync(realPatch)) {
-    console.log('SKIP - no cordis.patch.yml in that profile')
-  } else {
-    await test('the profile patch file survives a load/dump round trip', () => {
-      const engine = makeYamlEngine(real.api)
-      const text = fs.readFileSync(realPatch, 'utf8')
-      const rows = engine.loadText(text)
-      assert.ok(rows.length > 0, 'the live patch parses into rows')
-      assert.deepEqual(engine.loadText(engine.dumpText(rows)), rows, 'a rewrite is lossless')
-    })
-  }
-}
+await test('the fixture legacy patch file is non-empty and survives a load/dump round trip', () => {
+  const text = fs.readFileSync(fixturePatch, 'utf8')
+  assert.ok(text.trim().length > 0, 'the legacy patch fixture must not be empty')
+  const engine = makeYamlEngine(fixture.api)
+  const rows = engine.loadText(text)
+  assert.ok(rows.length > 0, 'the fixture patch parses into rows')
+  assert.ok(rows.some((row) => Array.isArray(row.insert) && row.insert.some((item) => item && item.id === 'notify-hub')), 'the parsed rows really come from the legacy fixture')
+  assert.ok(rows.some((row) => Array.isArray(row.insert) && row.insert.some((item) => item && item.id === 'some-official-row')), 'an unrelated official row is present too')
+  assert.deepEqual(engine.loadText(engine.dumpText(rows)), rows, 'a rewrite is lossless')
+})
 
 // --- the real apply(): an unusable js-yaml must not take the routes down ------
 

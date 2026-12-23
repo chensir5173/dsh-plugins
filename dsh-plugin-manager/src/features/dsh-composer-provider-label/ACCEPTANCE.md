@@ -32,7 +32,7 @@ dsh --dump-config --profile web | grep -n composer-provider-label   # 应看到�
 ## 2. 入口可见性（spec：输入区显示当前生效路由的提供方）
 
 - [x] 2.1 `[B]` 打开一个有会话的聊天 → composer 工具行出现 provider 标签，位置在**模型选择器左边一格**（`[+][模式]  …  [provider][DeepSeek-V4-Flash · high][上下文][发送]`），外观是与模型座位**同几何的胶囊 chip**：28px 高、24px 圆角、左右各 10px 内边距，四角圆润、文字不贴边（2026-09-13 用户确认）
-- [x] 2.2 `[B]` 同一模型名挂在多家（ark/codemaker/…）时，分别选到不同 provider → 标签文字不同（`ARK` / `codemaker` / …）
+- [x] 2.2 `[B]` 同一模型名挂在多家（ark/acme/…）时，分别选到不同 provider → 标签文字不同（`ARK` / `acme` / …）
 - [x] 2.3 `[B]` 从没选过模型的新会话 → 标签显示 profile 默认路由的 provider
 - [x] 2.4 `[B]` 空白/无会话欢迎态 → 无标签
 - [x] 2.5 `[B]` 装了会用 `!important` 重绘 composer 按钮底色的皮肤（如 ice-princess）→ 标签与**相邻模型 chip 同色**（皮肤赢），四角圆润、无方角残留（2026-09-13 用户确认）
@@ -42,15 +42,15 @@ dsh --dump-config --profile web | grep -n composer-provider-label   # 应看到�
 
 - [x] 3.1 `[B]` 切到 `ark` 且其 displayName 为 `ARK (Coding Plan)` → 标签显示 `ARK`（括号已剪），悬停 tooltip 里能看到完整 `ARK (Coding Plan)`
 - [x] 3.2 `[H]` 官方 `deepseek-official` → 标签 `office`（内置表）
-- [ ] 3.3 `[B]` **仅当宿主半能解析到 schemastery 时**（非本地 `link:` 安装形态）：在 `settings.yaml` 或设置页给 `dsh-composer-provider-label.providerAliases` 写 `codemaker: cm` → 重启后切到 codemaker 显示 `cm`
+- [ ] 3.3 `[B]` **仅当宿主半能解析到 schemastery 时**（非本地 `link:` 安装形态）：在 `settings.yaml` 或设置页给 `dsh-composer-provider-label.providerAliases` 写 `acme: cm` → 重启后切到 acme 显示 `cm`
 - [ ] 3.4 `[B]` **仅当宿主半能解析到 schemastery 时**：把 `providerAliases` 里 `deepseek-official` 改成 `DeepSeek` → 官方标签变为 `DeepSeek`
   > 已知限制：本地 `link:` 安装形态下 settings 段不注册（`@deepseek-ai/schemastery` 不在仓库祖先链上），3.3/3.4 **预期看不到效果**，标签只用内置 `office`。这是宿主加载形态限制，不是配置错误。
-- [x] 3.5 `[B]` 没有 displayName 也没有别名的 provider（如 codemaker 未配置时）→ 显示其 id
+- [x] 3.5 `[B]` 没有 displayName 也没有别名的 provider（如 acme 未配置时）→ 显示其 id
 - [x] 3.6 `[B]` 设置页别名配置写坏（非字符串值）→ 标签仍显示，无报错（schema 拒绝，别名回退内置）
 
 ## 4. 即时更新（spec：标签随路由与配置即时更新）
 
-- [x] 4.1 `[B]` 用核心模型选择器把当前会话从 ark 切到 codemaker → 标签**不刷新页面**即变
+- [x] 4.1 `[B]` 用核心模型选择器把当前会话从 ark 切到 acme → 标签**不刷新页面**即变
 - [x] 4.2 `[B]` 从会话 A 切到路由不同的会话 B → 标签指向 B
 - [x] 4.3 `[B]` 打开一个子代理会话 → 标签跟随其模型路由
 - [x] 4.4 `[B]` 在设置页把 `ark` 的 displayName 从 `ARK (Coding Plan)` 改成 `火山方舟` → 不刷新页面，标签变 `火山方舟`（`settings/document-updated` 生效）

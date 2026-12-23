@@ -69,7 +69,7 @@
 
 **选择**：解析顺序（高→低）：① 用户配置 `providerAliases[provider]`；② 内置覆盖表（仅 `deepseek-official → 'office'`）；③ catalog `group.name`（= 注册 displayName）；④ 什么都没有 → 用 provider **id**。第 ③ 步前先做规范化：**剪掉尾部括号段**（`ARK (Coding Plan)` → `ARK`；完整名保留给 tooltip）。别名与裁剪都只作用于**显示**，绝不改写任何 core 数据。
 
-**为什么**：显示名是 provider 自己的声明（含多语言、品牌拼写），内置表只补"官方 provider 名太泛（DeepSeek）"这一个用户明确要的点，其余不预置——`codemaker` 这类没 displayName 的按规则退到 id，并在 README 里告诉用户"想改名就补 displayName 或加别名"。裁剪规则简单可测：去掉末尾 `(...)`（半角/全角括号均可）与相邻空白，空结果则保留原名。
+**为什么**：显示名是 provider 自己的声明（含多语言、品牌拼写），内置表只补"官方 provider 名太泛（DeepSeek）"这一个用户明确要的点，其余不预置——`acme` 这类没 displayName 的按规则退到 id，并在 README 里告诉用户"想改名就补 displayName 或加别名"。裁剪规则简单可测：去掉末尾 `(...)`（半角/全角括号均可）与相邻空白，空结果则保留原名。
 
 **放弃的替代方案**：全量预置表（维护成本、覆盖不到未来 provider）；只用 displayName 不支持 office（用户已否决）；读 `llm/listConfigurableProviders`（拿不到 default 路由，且要拼第二个数据源）。
 

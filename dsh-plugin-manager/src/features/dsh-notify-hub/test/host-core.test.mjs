@@ -121,23 +121,23 @@ check('buildCommand: an empty command is refused', () => {
 })
 
 check('splitInterpreterCommand: 「解释器 + 路径」写在一格时被拆开并说明', () => {
-  const broken = 'python3.11\n  /Users/x/examples/notify-popo.py'
+  const broken = 'python3.11\n  /Users/x/examples/notify-chat.py'
   const split = core.splitInterpreterCommand(broken)
-  assert.equal(split.command, '/Users/x/examples/notify-popo.py')
+  assert.equal(split.command, '/Users/x/examples/notify-chat.py')
   assert.equal(split.interpreter, 'python3.11')
   assert.match(split.note, /解释器/)
   assert.deepEqual(core.splitInterpreterCommand('/x/a.py'), { command: '/x/a.py', note: null, interpreter: '' })
 })
 
 check('buildCommand: 破损写法也能正确跑（复现过 exit 2 的那个形状）', () => {
-  const rule = core.normalizeRule({ command: 'python3.11\n  /Users/x/notify-popo.py', interpreter: '' })
+  const rule = core.normalizeRule({ command: 'python3.11\n  /Users/x/notify-chat.py', interpreter: '' })
   const plan = core.buildCommand(rule, {}, { home: '/Users/x', platform: 'darwin' })
   assert.equal(plan.command, 'python3.11')
-  assert.deepEqual(plan.args, ['/Users/x/notify-popo.py'])
+  assert.deepEqual(plan.args, ['/Users/x/notify-chat.py'])
   assert.match(plan.note, /已按/)
-  const normal = core.buildCommand(core.normalizeRule({ command: '/Users/x/notify-popo.py' }), {}, { home: '/Users/x', platform: 'darwin' })
+  const normal = core.buildCommand(core.normalizeRule({ command: '/Users/x/notify-chat.py' }), {}, { home: '/Users/x', platform: 'darwin' })
   assert.equal(normal.command, 'python3')
-  assert.deepEqual(normal.args, ['-u', '/Users/x/notify-popo.py'])
+  assert.deepEqual(normal.args, ['-u', '/Users/x/notify-chat.py'])
   assert.equal(normal.note, null)
 })
 

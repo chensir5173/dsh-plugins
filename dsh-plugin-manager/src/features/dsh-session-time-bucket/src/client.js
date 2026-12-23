@@ -179,14 +179,173 @@ window.__ModuleLoader__.load({
         }))
       } catch { /* never break the UI over persistence */ }
     }
+    function normalizeFolded(list) {
+      return BUCKET_ORDER.filter((key) => Array.isArray(list) && list.indexOf(key) >= 0)
+    }
+    /** Explicit legacy localStorage value, or null when absent/malformed. */
+    function readLegacyFolded() {
+      const storage = getStorage()
+      try {
+        const raw = storage && storage.getItem(STORE_KEY)
+        if (!raw) return null
+        const parsed = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.folded)) return null
+        return normalizeFolded(parsed.folded)
+      } catch { return null }
+    }
+    function applyFolded(list) {
+      __store.folded = normalizeFolded(list)
+      try { reconcile() } catch { /* DOM may not be ready yet */ }
+    }
+
     var __store = readStore()
+    // The profile settings record (session-time-bucket.folded) is the source of
+    // truth once reachable. localStorage 'dsh.sessionTimeBucket.v1' is only a
+    // one-shot legacy import source; the core view store 'dsh.workspace.view.v5'
+    // is read-only here and is never written or imported.
+    var __prefRevision = undefined
+    var __prefLoading = null
+    // Last server-confirmed snapshot; optimistic display is rolled back here.
+    var __confirmedFolded = []
+    var __confirmEpoch = 0
+    var __describeSeq = 0
+    var __pendingFoldedWrites = 0
+    var __foldedWriteTail = Promise.resolve()
+    function __prefSettings() { return __lookup('remote.settings') }
+    function unwrapPref(response) {
+      if (response && typeof response === 'object' && 'ok' in response) {
+        if (response.ok !== true) {
+          const err = response.error || {}
+          throw new Error(String(err.message || err.code || 'settings-request-failed'))
+        }
+        return Object.prototype.hasOwnProperty.call(response, 'value') ? response.value : response
+      }
+      return response
+    }
+    function __finishFoldedDisplay() {
+      if (__pendingFoldedWrites === 0) applyFolded(__confirmedFolded)
+    }
+    /** Legacy import is serialized with user writes and skipped when a newer
+     * confirmation or a later describe/reconnect superseded its baseline. */
+    function __enqueueFoldedImport(settings, legacy, seq, epoch, baseRevision, storage) {
+      const task = __foldedWriteTail.then(() => {
+        if (seq !== __describeSeq || epoch !== __confirmEpoch) return false
+        if (typeof __prefRevision !== 'string' || __prefRevision !== baseRevision) return false
+        if (__pendingFoldedWrites > 0) return false
+        return Promise.resolve()
+          .then(() => settings.importOnce(NS, { folded: legacy }, __prefRevision))
+          .then((imported) => {
+            const result = unwrapPref(imported)
+            // A newer confirmation landed while importOnce was in flight: keep it.
+            if (__prefRevision !== baseRevision) return false
+            if (result && typeof result.revision === 'string') __prefRevision = result.revision
+            const effective = result && result.settings && Array.isArray(result.settings.folded) ? normalizeFolded(result.settings.folded) : null
+            if (effective) {
+              __confirmedFolded = effective.slice()
+              if (__pendingFoldedWrites === 0) applyFolded(effective)
+            }
+            __confirmEpoch += 1
+            const store = storage || getStorage()
+            try { if (store && typeof store.removeItem === 'function') store.removeItem(STORE_KEY) } catch { /* guarded */ }
+            return true
+          })
+          .catch(() => { /* keep the stored/default value; never resurrect legacy */ return false })
+      })
+      __foldedWriteTail = task.catch(() => false)
+      return task
+    }
+    function loadFoldedPreference() {
+      const settings = __prefSettings()
+      if (!settings || typeof settings.describe !== 'function') return Promise.resolve(false)
+      const legacy = readLegacyFolded()
+      const storage = getStorage()
+      const seq = ++__describeSeq
+      const epoch = __confirmEpoch
+      const operation = Promise.resolve()
+        .then(() => settings.describe())
+        .then((response) => {
+          // A newer describe request, a reconnect invalidation, or a confirmed
+          // write makes this snapshot stale; never let it roll state backwards.
+          if (seq !== __describeSeq || epoch !== __confirmEpoch) return false
+          const view = unwrapPref(response)
+          const rows = view && Array.isArray(view.namespaces) ? view.namespaces : []
+          const row = rows.find((entry) => entry && entry.ns === NS)
+          const rowRevision = row && typeof row.revision === 'string' ? row.revision : null
+          if (rowRevision !== null) __prefRevision = rowRevision
+          const stored = row && row.value && Array.isArray(row.value.folded) ? normalizeFolded(row.value.folded) : null
+          if (stored) {
+            __confirmedFolded = stored.slice()
+            if (__pendingFoldedWrites === 0) applyFolded(stored)
+          }
+          if (legacy === null || typeof settings.importOnce !== 'function' || rowRevision === null) return true
+          // First contact only: fill missing folded preference from the legacy
+          // copy. importOnce keeps a ledger, so a reset value never revives.
+          return __enqueueFoldedImport(settings, legacy, seq, epoch, __prefRevision, storage)
+        })
+        .catch(() => false)
+        .then((result) => {
+          if (__prefLoading === operation) __prefLoading = null
+          return result
+        })
+      __prefLoading = operation
+      return operation
+    }
     function isBucketFolded(key) { return Array.isArray(__store.folded) && __store.folded.indexOf(key) >= 0 }
+    /** One serialized settings write. The desired folded list is derived from the
+     * last confirmed snapshot when this turn runs, with the revision acknowledged
+     * by the previous turn — never a fresh re-read and never a silent replay. */
+    function __commitFoldedWrite(settings, key, folded) {
+      if (typeof __prefRevision !== 'string') {
+        __pendingFoldedWrites -= 1
+        __finishFoldedDisplay()
+        return Promise.resolve(false)
+      }
+      const baseRevision = __prefRevision
+      const set = new Set(__confirmedFolded)
+      if (folded) set.add(key); else set.delete(key)
+      const next = BUCKET_ORDER.filter((k) => set.has(k))
+      return Promise.resolve()
+        .then(() => settings.update(NS, { folded: next }, __prefRevision))
+        .then((response) => {
+          const result = unwrapPref(response)
+          if (__prefRevision === baseRevision) {
+            if (result && typeof result.revision === 'string') __prefRevision = result.revision
+            const effective = result && result.settings && Array.isArray(result.settings.folded) ? normalizeFolded(result.settings.folded) : normalizeFolded(next)
+            __confirmedFolded = effective.slice()
+            __confirmEpoch += 1
+          } else if (result && typeof result.revision === 'string' && result.revision === __prefRevision) {
+            // The same revision was already adopted (e.g. by a describe).
+          }
+          // Otherwise a newer confirmation landed while this write was in flight;
+          // keep the newer confirmed snapshot/revision.
+          __pendingFoldedWrites -= 1
+          __finishFoldedDisplay()
+          return true
+        })
+        .catch(() => {
+          __pendingFoldedWrites -= 1
+          __finishFoldedDisplay()
+          return false
+        })
+    }
     function setBucketFolded(key, folded) {
-      const set = new Set(Array.isArray(__store.folded) ? __store.folded : [])
+      const settings = __prefSettings()
+      if (settings && typeof settings.update === 'function') {
+        __pendingFoldedWrites += 1
+        const set = new Set(normalizeFolded(__store.folded))
+        if (folded) set.add(key); else set.delete(key)
+        __store.folded = BUCKET_ORDER.filter((k) => set.has(k))
+        try { reconcile() } catch { /* DOM may not be ready yet */ }
+        const turn = __foldedWriteTail.then(() => __commitFoldedWrite(settings, key, folded))
+        __foldedWriteTail = turn.catch(() => false)
+        return turn
+      }
+      const previous = Array.isArray(__store.folded) ? __store.folded.slice() : []
+      const set = new Set(previous)
       if (folded) set.add(key); else set.delete(key)
       __store.folded = BUCKET_ORDER.filter((k) => set.has(k))
-      writeStore(__store)
       reconcile()
+      writeStore(__store)
     }
 
     // --- core view follower ---------------------------------------------------
@@ -876,6 +1035,18 @@ window.__ModuleLoader__.load({
       if (!__locale) ctx.inject(['locale'], (sub) => { __scope = sub; adoptLocale(__readService(sub, 'locale') || sub.locale, ctx); tick() })
       ctx.on('locale/change', () => { tick() })
       ensureSubscriptions()
+      loadFoldedPreference()
+      try {
+        if (typeof ctx.on === 'function') {
+          ctx.on('connection/reset', () => {
+            // Reconnect: invalidate in-flight describes/imports from the old
+            // connection and re-read the authoritative stored preference.
+            __describeSeq += 1
+            __prefLoading = null
+            loadFoldedPreference()
+          })
+        }
+      } catch { /* event bus unavailable */ }
       if (!__watch) {
         __watch = window.setInterval(() => { tick() }, 1000)
         try { tick() } catch { /* DOM may not be ready yet */ }
@@ -888,8 +1059,12 @@ window.__ModuleLoader__.load({
         bucketKeyOf, bucketTimeOf, startOfLocalDay, workspaceTitleBySession, collectRows,
         sortRowsByRecency, rowTitle, wsPrefixText, matchRowTitles, planBuckets,
         deriveBuckets, relativeLabel, readDomRows, findFlatTree,
-        readCoreView, isFlatUpdatedView,
+        readCoreView, isFlatUpdatedView, loadFoldedPreference, readLegacyFolded, STORE_KEY, CORE_VIEW_KEY,
         BUCKET_ORDER, __t, zhDict, enDict,
+        setBucketFolded,
+        getFolded: () => __store.folded.slice(),
+        bindScope(scope) { __scope = scope; __ctx = scope },
+        getRevision: () => __prefRevision,
         reset() {
           __scope = null; __ctx = null; __sessions = null; __workspaces = null
           __servicesOk = false; __subscribed = false
@@ -900,6 +1075,14 @@ window.__ModuleLoader__.load({
           __dragging = false
           __exitOrder = null
           __snapTree = null
+          __prefRevision = undefined
+          __prefLoading = null
+          __confirmedFolded = []
+          __confirmEpoch = 0
+          __describeSeq = 0
+          __pendingFoldedWrites = 0
+          __foldedWriteTail = Promise.resolve()
+          __store = { folded: [] }
           detachObserver()
           if (__watch) { clearInterval(__watch); __watch = null }
         },

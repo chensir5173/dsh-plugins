@@ -31,6 +31,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import * as core from './host-core.js'
 import * as smtp from './smtp.js'
+import * as sensitive from './sensitive.js'
 
 const name = 'dsh-notify-hub'
 /** No hard host dependencies: every service is reached lazily. */
@@ -46,6 +47,8 @@ const CAPTURE_CAP = 200000
 
 const STATE = {
   ctx: null,
+  /** A04 host context handed in as the third apply() argument: {store, profileDir, featureId}. */
+  host: null,
   readConfig: null,
   settingsInstalled: false,
   settingsReady: false,
@@ -80,31 +83,28 @@ function serviceOf(key) {
 
 function loadState() {
   const home = core.dshHome()
-  const file = core.historyPathOf(home)
-  STATE.stateFile = file
+  let file = core.historyPathOf(home)
   let raw = null
   try { raw = fs.readFileSync(file, 'utf8') } catch { raw = null }
-  let migratedFrom = null
   if (!raw) {
-    // One-time migration: the pre-rename plugin wrote idle-hook-history.json.
-    // Read it, then persist under the new name on the first save. The old file
-    // is left in place so a downgrade keeps working.
+    // History stays in place (A06): the pre-rename plugin wrote
+    // idle-hook-history.json. When only that file exists it remains THIS
+    // plugin's history file — reads come from it and later writes go back to
+    // it. Never copy or rename old history into the new name.
     const legacy = path.join(home, core.LEGACY_HISTORY_FILE_NAME)
     try {
       const legacyRaw = fs.readFileSync(legacy, 'utf8')
-      if (legacyRaw) { raw = legacyRaw; migratedFrom = legacy }
+      if (legacyRaw) { raw = legacyRaw; file = legacy }
     } catch { /* nothing to migrate */ }
   }
+  STATE.stateFile = file
   if (!raw) return
   let parsed = null
   try { parsed = JSON.parse(raw) } catch { parsed = null }
   const next = core.normalizeState(parsed)
   STATE.runtime = next.runtime
   STATE.history = next.entries
-  if (migratedFrom) {
-    STATE.lastError = null
-    persistState()
-  }
+  STATE.lastError = null
 }
 
 function persistState() {
@@ -348,6 +348,169 @@ function recordSkipped(rule, opts) {
   })
 }
 
+/**
+ * Resolve one sensitive config value in the host only.
+ *   · plain legacy values and references alike start with the `credential:`
+ *     marker: a valid reference is resolved through the DSH credentials
+ *     service, anything else fails closed and is never passed through as-is;
+ *   · without the service, or when it cannot resolve the name, the run fails —
+ *     there is no fallback to the literal reference text;
+ *   · the resolved value is returned to the caller only; error messages name
+ *     the field, never the value or the credential name.
+ */
+async function resolveSecretValue(value, label) {
+  if (typeof value !== 'string' || !sensitive.isReferenceLike(value)) return { ok: true, value }
+  // own namespace only: rejected BEFORE asking the credentials service, whose
+  // resolve() may fall back to launch env for names outside this feature.
+  if (!sensitive.isReference(value)) return { ok: false, error: '凭据引用不属于本功能命名空间或格式无效（' + label + '）' }
+  const credentials = serviceOf('credentials')
+  if (!credentials || typeof credentials.resolve !== 'function') {
+    return { ok: false, error: '安全存储不可用，无法解析凭据引用（' + label + '）' }
+  }
+  let resolved
+  try { resolved = await credentials.resolve(sensitive.referenceName(value)) } catch { resolved = undefined }
+  const secret = resolved && typeof resolved === 'object' ? resolved.value : undefined
+  if (typeof secret !== 'string' || secret === '') {
+    return { ok: false, error: '凭据引用无法解析或未配置（' + label + '）' }
+  }
+  return { ok: true, value: secret }
+}
+
+async function resolveEnvMap(map, label) {
+  const out = {}
+  for (const [key, value] of Object.entries(core.normalizeEnv(map))) {
+    const resolved = await resolveSecretValue(value, label + '.' + key)
+    if (!resolved.ok) return resolved
+    out[key] = resolved.value
+  }
+  return { ok: true, env: out }
+}
+
+/**
+ * Build the real environment / email credentials for one run. Nothing here is
+ * ever recorded: history keeps env key names only and errors carry field names.
+ */
+async function resolveRunSecrets(rule, opts, values, built) {
+  const unresolved = sensitive.unresolvedRedactedPaths({
+    env: core.normalizeEnv(opts.globalEnv),
+    rules: [rule],
+  })
+  if (unresolved.length > 0) {
+    return { ok: false, error: '脱敏占位不得保存或执行（' + unresolved.join('、') + '）' }
+  }
+  const global = await resolveEnvMap(opts.globalEnv, 'env')
+  if (!global.ok) return global
+  // placeholders are expanded before resolving so a reference is never rewritten
+  const appliedRuleEnv = core.applyEnvPlaceholders(rule.env, values)
+  const own = await resolveEnvMap(appliedRuleEnv, 'env')
+  if (!own.ok) return own
+  let email = null
+  if (rule.channel === core.CHANNEL.email) {
+    email = Object.assign({}, rule.email || {})
+    const direct = typeof email.pass === 'string' ? email.pass : ''
+    const passEnvKey = typeof email.passEnv === 'string' ? email.passEnv.trim() : ''
+    if (direct !== '') {
+      const pass = await resolveSecretValue(direct, 'email.pass')
+      if (!pass.ok) return pass
+      email.pass = pass.value
+      // a direct password always wins; never fall back to an env lookup
+      email.passEnv = ''
+    } else if (passEnvKey !== '') {
+      // Compatibility channel `email.passEnv`: only resolvable from THIS
+      // feature's own configured env maps (global / rule), never from the host
+      // process env or the trigger contract env. Those values were already
+      // namespace-checked and resolved above.
+      const fromOwn = Object.prototype.hasOwnProperty.call(own.env, passEnvKey) ? own.env[passEnvKey] : undefined
+      const fromGlobal = Object.prototype.hasOwnProperty.call(global.env, passEnvKey) ? global.env[passEnvKey] : undefined
+      const picked = typeof fromOwn === 'string' && fromOwn !== '' ? fromOwn
+        : (typeof fromGlobal === 'string' && fromGlobal !== '' ? fromGlobal : '')
+      if (picked === '') {
+        return { ok: false, error: '授权码环境变量未在通知配置中绑定或为空（email.passEnv）' }
+      }
+      email.pass = picked
+      email.passEnv = ''
+    }
+  }
+  return {
+    ok: true,
+    env: core.mergeEnv(process.env, global.env, own.env, built.env),
+    email,
+  }
+}
+
+/**
+ * A test request is browser input. It may reuse stored credential bindings
+ * (the form only holds references/redacted placeholders and merges them with
+ * the stored raw config before reaching here), but it must not:
+ *   · name a credential from another namespace or inject a reference at a
+ *     position where nothing is stored;
+ *   · redirect a stored binding to another channel, SMTP target or passEnv.
+ * Literal (non-reference) draft values are not stored credentials and keep
+ * working as before for unsaved drafts.
+ */
+const MAIL_TARGET_FIELDS = ['host', 'port', 'secure', 'starttls', 'user', 'allowInsecureTls']
+function sameMailTarget(a, b) {
+  const ea = (a && a.email) || {}
+  const eb = (b && b.email) || {}
+  return MAIL_TARGET_FIELDS.every((key) => ea[key] === eb[key])
+}
+
+function verifyTestRequestBindings(storedCfg, rule, globalEnv) {
+  const stored = core.normalizeConfig(storedCfg || {})
+  const candidate = core.normalizeRule(rule || {})
+  const storedRule = stored.rules.find((r) => r && r.id === candidate.id)
+  const reject = (error) => ({ ok: false, error })
+  const storedEnv = core.normalizeEnv(stored.env)
+  const candidateGlobal = core.normalizeEnv(globalEnv)
+  for (const [key, value] of Object.entries(candidateGlobal)) {
+    if (!sensitive.isReferenceLike(value)) continue
+    if (!sensitive.isReference(value)) return reject('凭据引用不属于本功能命名空间或格式无效（env.' + key + '）')
+    if (!Object.prototype.hasOwnProperty.call(storedEnv, key) || storedEnv[key] !== value) {
+      return reject('测试请求引用了未绑定到该位置的凭据（env.' + key + '）；请先保存配置后再测试')
+    }
+  }
+  const candidateRuleEnv = core.normalizeEnv(candidate.env)
+  const storedRuleEnv = storedRule ? core.normalizeEnv(storedRule.env) : {}
+  for (const [key, value] of Object.entries(candidateRuleEnv)) {
+    if (!sensitive.isReferenceLike(value)) continue
+    if (!sensitive.isReference(value)) return reject('凭据引用不属于本功能命名空间或格式无效（rules[0].env.' + key + '）')
+    if (!storedRule || !Object.prototype.hasOwnProperty.call(storedRuleEnv, key) || storedRuleEnv[key] !== value) {
+      return reject('测试请求引用了未绑定到该位置的凭据（rules[0].env.' + key + '）；请先保存配置后再测试')
+    }
+  }
+  const email = candidate.email || {}
+  const pass = typeof email.pass === 'string' ? email.pass : ''
+  if (sensitive.isReferenceLike(pass)) {
+    if (!sensitive.isReference(pass)) return reject('凭据引用不属于本功能命名空间或格式无效（email.pass）')
+    const storedPass = storedRule && storedRule.email && typeof storedRule.email.pass === 'string' ? storedRule.email.pass : ''
+    if (!storedRule || storedPass !== pass) {
+      return reject('测试请求引用了未绑定到该位置的凭据（email.pass）；请先保存配置后再测试')
+    }
+  }
+  const passEnvKey = typeof email.passEnv === 'string' ? email.passEnv.trim() : ''
+  // Bind by equality, not only "non-empty": emptying passEnv (or introducing
+  // one) in a test request is just as much a binding change as replacing it.
+  const storedKey = storedRule && storedRule.email && typeof storedRule.email.passEnv === 'string' ? storedRule.email.passEnv.trim() : ''
+  if ((storedRule && storedKey !== passEnvKey) || (!storedRule && passEnvKey !== '')) {
+    return reject('测试请求不能更改授权码环境变量绑定（email.passEnv）；请先保存配置后再测试')
+  }
+  if (storedRule) {
+    const storedChannel = storedRule.channel === core.CHANNEL.email ? core.CHANNEL.email : core.CHANNEL.script
+    const candidateChannel = candidate.channel === core.CHANNEL.email ? core.CHANNEL.email : core.CHANNEL.script
+    if (storedChannel !== candidateChannel) {
+      return reject('测试请求不能更改凭据绑定的通道（channel）；请先保存配置后再测试')
+    }
+    if (candidateChannel === core.CHANNEL.email && pass !== '') {
+      // a direct stored password is about to be used: the SMTP target must be
+      // exactly the one saved with it
+      if (!sameMailTarget(candidate, storedRule)) {
+        return reject('测试请求不能更改凭据绑定的邮件目标（host/port/user/加密设置）；请先保存配置后再测试')
+      }
+    }
+  }
+  return { ok: true }
+}
+
 async function runRule(rule, opts = {}) {
   const startedAt = Date.now()
   const built = core.buildTriggerContext({
@@ -360,17 +523,18 @@ async function runRule(rule, opts = {}) {
     now: startedAt,
   })
   const values = core.placeholderValues(built.payload, rule)
-  // inherited env → global env → this rule's env → the NOTIFY_HUB_* trigger contract
-  const env = core.mergeEnv(
-    process.env,
-    opts.globalEnv,
-    core.applyEnvPlaceholders(rule.env, values),
-    built.env,
-  )
   // keys only (never values) go into the history so secrets stay out of it
   const envKeys = Array.from(new Set(
     Object.keys(core.normalizeEnv(opts.globalEnv)).concat(Object.keys(core.normalizeEnv(rule.env))),
   )).sort()
+  const channel = rule.channel === core.CHANNEL.email ? core.CHANNEL.email : core.CHANNEL.script
+  // inherited env → resolved global env → resolved rule env → the NOTIFY_HUB_* trigger contract
+  const secrets = await resolveRunSecrets(rule, opts, values, built)
+  if (!secrets.ok) {
+    // fail closed before spawning anything or opening an SMTP connection
+    return finish(rule, opts, { status: 'error', error: secrets.error, startedAt, durationMs: 0, envKeys, channel })
+  }
+  const env = secrets.env
   STATE.lastError = null
 
   if (rule.channel === core.CHANNEL.email) {
@@ -380,7 +544,7 @@ async function runRule(rule, opts = {}) {
     if (!message.ok) {
       result = { status: 'error', error: message.error, durationMs: 0 }
     } else {
-      const delivery = await smtp.sendMail(rule.email, message, { env, timeoutMs: rule.timeoutMs })
+      const delivery = await smtp.sendMail(secrets.email || rule.email, message, { env, timeoutMs: rule.timeoutMs })
       result = {
         status: delivery.ok ? 'ok' : (delivery.status || 'failed'),
         error: delivery.ok ? null : (delivery.error || '邮件投递失败'),
@@ -741,48 +905,62 @@ function readBody(req) {
   })
 }
 
-/** Env used to answer "is a credential configured?" without revealing it. */
-function emailEnvFor(rule, cfg) {
-  return Object.assign(
-    {},
-    process.env,
-    core.normalizeEnv(cfg && cfg.env),
-    core.normalizeEnv(rule && rule.env),
-  )
+/**
+ * Browser-facing view of one rule: plaintext never leaves the host, migrated
+ * references stay references, and passConfigured is answered from the raw
+ * config. See sensitive.redactConfigForView.
+ */
+function redactRule(rule) {
+  return sensitive.redactConfigForView({ rules: [rule] }).rules[0]
 }
 
 /**
- * Strip the authorization code before anything leaves the host half. The status
- * endpoint and the client both work off this shape, so this is the only place
- * that needs to remember the rule.
+ * One read gives BOTH the config snapshot and its revision (A04 store.read).
+ * /status projects this snapshot through sensitive.redactConfigForView and
+ * never returns `settings` raw. If the store is absent (older host) or the
+ * read fails / lacks a revision, we degrade to the mounted config with NO
+ * revision: the browser then refuses to write (errRevisionMissing), so a
+ * stale view can never be paired with someone else's newer revision.
  */
-function redactRule(rule, cfg) {
-  if (!rule || rule.channel !== core.CHANNEL.email) return rule
-  const email = rule.email || {}
-  return Object.assign({}, rule, {
-    email: Object.assign({}, email, {
-      pass: '',
-      passConfigured: core.hasEmailPass(email, emailEnvFor(rule, cfg)),
-    }),
-  })
+function readStoredSnapshot() {
+  ensureSettings()
+  const store = STATE.host && STATE.host.store
+  if (store && typeof store.read === 'function') {
+    try {
+      const snap = store.read(core.SETTINGS_NS)
+      const rev = snap && snap.revision
+      const settings = snap && snap.settings
+      if (typeof rev === 'string' && rev !== '' && settings && typeof settings === 'object' && !Array.isArray(settings)) {
+        return { config: core.normalizeConfig(settings), revision: rev, reliable: true }
+      }
+    } catch { /* degraded below: no reliable snapshot/version */ }
+    return { config: currentConfig(), revision: undefined, reliable: false }
+  }
+  return { config: currentConfig(), revision: undefined, reliable: false }
 }
 
-function statusPayload() {
+function statusPayload(snapshot) {
   ensureSettings()
-  const cfg = currentConfig()
-  return {
+  const snap = snapshot && snapshot.config ? snapshot : readStoredSnapshot()
+  const cfg = snap.config
+  const revision = snap.revision
+  const view = sensitive.redactConfigForView(cfg)
+  const payload = {
     plugin: core.PLUGIN_ID,
     pluginDir: PLUGIN_DIR,
     platform: process.platform,
     settings: { ready: STATE.settingsReady, error: STATE.settingsError, namespace: core.SETTINGS_NS, source: STATE.settingsSource },
+    // env values are either references (migrated) or [redacted] (legacy
+    // plaintext); unmigratedSecrets tells the UI to block saves until migrated
     config: {
-      enabled: cfg.enabled,
-      seeded: cfg.seeded,
-      env: cfg.env,
-      rules: cfg.rules.map((rule) => redactRule(rule, cfg)),
-      count: cfg.rules.length,
+      enabled: view.enabled,
+      seeded: view.seeded,
+      env: view.env,
+      rules: view.rules,
+      count: view.count,
+      unmigratedSecrets: view.unmigratedSecrets,
     },
-    sampleRule: redactRule(core.sampleRule(PLUGIN_DIR, process.platform), cfg),
+    sampleRule: redactRule(core.sampleRule(PLUGIN_DIR, process.platform)),
     presence: core.presenceOf(STATE.presence),
     presenceIntervalMs: core.PRESENCE_INTERVAL_MS,
     runtime: STATE.runtime,
@@ -800,6 +978,10 @@ function statusPayload() {
       inflight: Array.from(STATE.inflight.keys()),
     }),
   }
+  // `revision` travels next to the config view it was read with from the SAME
+  // store.read snapshot; absent when no reliable version exists.
+  if (revision !== undefined && revision !== null && revision !== '') payload.revision = revision
+  return payload
 }
 
 function registerHttp(ctx, host) {
@@ -809,7 +991,9 @@ function registerHttp(ctx, host) {
       const method = String(req.method || 'GET').toUpperCase()
       const url = (req.url || '').split('?')[0]
       if (url === HTTP_PREFIX + '/status' && method === 'GET') {
-        sendJson(res, 200, { ok: true, data: statusPayload() })
+        // One store.read snapshot supplies both the projected config and its
+        // revision; never label an old mounted config with a newer revision.
+        sendJson(res, 200, { ok: true, data: statusPayload(readStoredSnapshot()) })
         return
       }
       if (url === HTTP_PREFIX + '/presence' && method === 'POST') {
@@ -847,11 +1031,33 @@ function registerHttp(ctx, host) {
       }
       if ((url === HTTP_PREFIX + '/test-run' || url === HTTP_PREFIX + '/test-email') && method === 'POST') {
         const body = await readBody(req)
-        const rule = core.normalizeRule((body && body.rule) || {})
+        const rawRule = (body && body.rule) || {}
+        const draft = core.normalizeRule(rawRule)
+        // a browser only ever holds the redacted view: put stored values back
+        // (or real references) before running, and let unresolved placeholders
+        // reach runRule, which refuses them explicitly
+        // Also bind/merge against the latest saved snapshot (same store.read
+        // source as /status); fall back to the mounted config when degraded.
+        const storedSnapshot = readStoredSnapshot()
+        const storedCfg = storedSnapshot.config
+        const storedRule = storedCfg.rules.find((r) => r && r.id === draft.id) || {}
+        const incomingRule = Object.assign({}, rawRule, { id: draft.id })
+        const mergedRule = sensitive.mergeSensitiveDraft({ rules: [storedRule] }, { rules: [incomingRule] }).rules[0]
+        const rule = core.normalizeRule(mergedRule)
         // 「发送测试邮件」永远走 SMTP 分支，草稿里的 channel 不参与判断。
         if (url === HTTP_PREFIX + '/test-email') rule.channel = core.CHANNEL.email
         // the client sends its unsaved global env too, so test-run matches the form
-        const globalEnv = core.normalizeEnv(body && body.env)
+        const mergedGlobal = sensitive.mergeSensitiveDraft(
+          { env: storedCfg.env },
+          { env: core.normalizeEnv(body && body.env) },
+        )
+        const globalEnv = core.normalizeEnv(mergedGlobal.env)
+        // browser input must not redirect or inject credential bindings
+        const binding = verifyTestRequestBindings(storedCfg, rule, globalEnv)
+        if (!binding.ok) {
+          sendJson(res, 400, { ok: false, error: binding.error })
+          return
+        }
         const live = pickLiveSession()
         const sample = !live
         const target = live || {
@@ -887,10 +1093,13 @@ function registerHttp(ctx, host) {
 
 // --- plugin ------------------------------------------------------------------
 
-function apply(ctx, config) {
+function apply(ctx, config, host) {
   // 0.2.0：profile 行解析后的 Config（0.1.x 行上没有 config，此值为 null）。
   // 每次客户端写配置，loader 都会重启本条目并带着新值再跑一次 apply。
   STATE.configFromEntry = (config && typeof config === 'object' && !Array.isArray(config)) ? config : null
+  // A04 第三参（固定 {store, profileDir, featureId}，与第二参 config 分开）：
+  // 只用于拿 revision，不混进配置。
+  STATE.host = (host && typeof host === 'object' && !Array.isArray(host)) ? host : null
   STATE.settingsSource = null
   if (STATE.settingsOwner !== ctx) {
     // 插件行被重新加载（禁用→启用 / 重启宿主）时，模块常常是被 ESM 缓存复用的，

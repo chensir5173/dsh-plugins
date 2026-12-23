@@ -11,7 +11,7 @@
 ### 本机现状（实测）
 
 - `~/.hindsight/coding-agent.json`：`daemonProfile=coding-agent`、`apiPort=9077`、`embedPackagePath=C:\Users\chensir5173\.hindsight\embed-project`
-- 宿主进程 env 里有 `HINDSIGHT_API_LLM_MODEL=deepseek-v4-flash`，profile 里是 `deepseek-flash` ⇒ **一条真实的待净化项**
+- 宿主进程 env 里有 `HINDSIGHT_API_LLM_MODEL=deepseek-v4-flash`，profile 里是 `example-small` ⇒ **一条真实的待净化项**
 - 当前 daemon 未运行（`GET :9077/health` 无响应）
 
 ### CLI 面（已核实源码）

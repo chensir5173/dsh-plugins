@@ -1,6 +1,6 @@
 ## Why
 
-DSH Web GUI 的 composer 模型选择器只显示**模型名**：`ModelSelect` 的触发器文案是 `model.name`（外加 ` · 推理档`），只有当模型不在目录里时才退回 `provider/model`（`packages/client/ui-model-selection/src/client/ModelSelect.tsx:197-200`）。而本机 `~/.dsh/settings.yaml` 的 `llm-pi-ai.providers` 下，**同一个 `deepseek-v4-flash` 同时挂在 ark、codemaker、bai、openroputer 四家**，各自还给了不同的显示名。结果是：界面上写着「DeepSeek-V4-Flash」，实际打的是火山方舟、本地代理还是 OpenRouter，完全看不出来——计费、限流、上下文窗口和能不能用都不一样，猜错的成本很高。
+DSH Web GUI 的 composer 模型选择器只显示**模型名**：`ModelSelect` 的触发器文案是 `model.name`（外加 ` · 推理档`），只有当模型不在目录里时才退回 `provider/model`（`packages/client/ui-model-selection/src/client/ModelSelect.tsx:197-200`）。而本机 `~/.dsh/settings.yaml` 的 `llm-pi-ai.providers` 下，**同一个 `deepseek-v4-flash` 同时挂在 ark、acme、bai、openrouter 四家**，各自还给了不同的显示名。结果是：界面上写着「DeepSeek-V4-Flash」，实际打的是火山方舟、本地代理还是 OpenRouter，完全看不出来——计费、限流、上下文窗口和能不能用都不一样，猜错的成本很高。
 
 核心具备全部所需数据（`session/modelCatalog` 返回按 provider 分组的目录，`modelSelection` 投影返回该会话生效路由），缺的**只是一个把 provider 说出来的触点**。
 
@@ -9,7 +9,7 @@ DSH Web GUI 的 composer 模型选择器只显示**模型名**：`ModelSelect` �
 - 新增一个 DSH 插件包 `dsh-composer-provider-label`：在 composer 工具行的 **`conversation.input.right`** 这个 list 槽位（`replaceRisk: none`，当前无占用者，位置就在模型选择器左边一格）注册一枚**只读** provider 标签。
 - 标签**只显示 provider，不重复模型名**（模型名由核心选择器负责），整行读作 `office · DeepSeek-V4-Flash · high`。
 - provider 名取目录里的 `group.name`（即 settings 的 `displayName`），**剪掉尾部括号后缀**（`ARK (Coding Plan)` → `ARK`），完整名进 tooltip。
-- 内置一张极小别名覆盖表，只预置 `deepseek-official → office`（该 provider 的 displayName 在 `packages/llm/llm-deepseek/src/index.ts:472` 硬编码为 `DeepSeek`）；其余 provider 一律不预置，没有 displayName 的（如 `codemaker`）就显示 provider id。
+- 内置一张极小别名覆盖表，只预置 `deepseek-official → office`（该 provider 的 displayName 在 `packages/llm/llm-deepseek/src/index.ts:472` 硬编码为 `DeepSeek`）；其余 provider 一律不预置，没有 displayName 的（如 `acme`）就显示 provider id。
 - 别名表可由用户覆盖：node 半用 `settings.installSection` 注册命名空间 `dsh-composer-provider-label`（字段 `providerAliases`），client 半经 `remote.settings.describe()` 读自己那一段；**读不到或报错就静默回退内置表**。
 - 生效路由按 `projection.next ?? catalog.default` 解析——与核心 `ModelDirectory.current` 同一条规则，两边永不打架；无 sessionId、投影未就绪时**整枚标签不渲染**。
 - 刷新：订阅 `modelSelection` 投影（切会话/切模型即时生效）；监听 `llm/adapters-updated` 与 `settings/document-updated` 重取目录；`connection/reset` 时丢弃目录缓存。

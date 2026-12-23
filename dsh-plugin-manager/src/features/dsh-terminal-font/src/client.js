@@ -393,8 +393,14 @@ window.__ModuleLoader__.load({
       return { settings: settingsFromRow(row), row }
     }
 
-    /** 写一次设置（标量键，深合并即可）。 */
-    async function saveSettings(settings, patch) {
+    /**
+     * 写一次设置（标量键，深合并即可）。
+     * revision 是编辑基线：必须原样作为 settings.update 的第三参传给宿主；
+     * 保存成功后宿主返回的新 revision 挂在返回值的不可枚举 __revision 上，
+     * 调用方用它作为下一次写入的基线（旧调用方不传 revision 时保持 undefined，
+     * 写失败由 unwrapResult 抛出，绝不自动换新 revision 重试）。
+     */
+    async function saveSettings(settings, patch, revision) {
       if (!settings || typeof settings.update !== 'function') throw new Error('settings-unavailable')
       const source = isPlainObject(patch) ? patch : {}
       const payload = {
@@ -404,7 +410,9 @@ window.__ModuleLoader__.load({
         monoSizeAdjust: clampNumber(source.monoSizeAdjust, SIZE_ADJUST_MIN, SIZE_ADJUST_MAX, SETTINGS_DEFAULTS.monoSizeAdjust),
         cjkSizeAdjust: clampNumber(source.cjkSizeAdjust, SIZE_ADJUST_MIN, SIZE_ADJUST_MAX, SETTINGS_DEFAULTS.cjkSizeAdjust),
       }
-      unwrapResult(await settings.update(SETTINGS_NS, payload, undefined))
+      const result = unwrapResult(await settings.update(SETTINGS_NS, payload, revision))
+      const nextRevision = result && typeof result === 'object' && typeof result.revision === 'string' ? result.revision : undefined
+      if (nextRevision !== undefined) Object.defineProperty(payload, '__revision', { value: nextRevision, enumerable: false, configurable: true })
       return payload
     }
 
@@ -464,6 +472,7 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = useState(null)
       const [failure, setFailure] = useState(null)
       const settingsRef = useRef(undefined)
+      const revisionRef = useRef(undefined)
 
       const settingsOf = () => {
         if (settingsRef.current === undefined) settingsRef.current = readRemoteSettings(__ctx)
@@ -487,6 +496,7 @@ window.__ModuleLoader__.load({
         setFailure(null)
         try {
           const result = await readSettings(settingsOf())
+          revisionRef.current = result.row && typeof result.row.revision === 'string' ? result.row.revision : undefined
           setDraft(result.settings)
           setBaseline(result.settings)
           setNotice(null)
@@ -506,7 +516,8 @@ window.__ModuleLoader__.load({
         setNotice(null)
         setFailure(null)
         try {
-          const saved = await saveSettings(settingsOf(), draft)
+          const saved = await saveSettings(settingsOf(), draft, revisionRef.current)
+          if (saved && typeof saved.__revision === 'string') revisionRef.current = saved.__revision
           setDraft(saved)
           setBaseline(saved)
           setNotice(__t('settings.savedHint'))
