@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-alpha-sort",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "按显示名给每个提供方的模型目录做稳定字母排序：设置页底部卡片手动触发，宿主启动时自动排一次。",
   "type": "module",
   "license": "MIT",
@@ -20,7 +20,7 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": "^0.2.0-rc.1 || ^0.3.0-rc.2"
+    "dsh": ">=0.2.0-rc.1"
   },
   "main": "src/index.js",
   "exports": {

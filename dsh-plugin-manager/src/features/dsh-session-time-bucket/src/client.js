@@ -116,8 +116,12 @@ window.__ModuleLoader__.load({
 
     function __readService(scope, name) {
       if (!scope) return null
-      try { if (typeof scope.get === 'function') { const viaGet = scope.get(name); if (viaGet) return viaGet } } catch { /* */ }
-      try { if (scope[name]) return scope[name] } catch { /* */ }
+      // Associated remote services use colons in DSH 0.4+; older cores use dots.
+      const keys = name.indexOf('.') !== -1 ? [name.split('.').join(':'), name] : [name]
+      for (const key of keys) {
+        try { if (typeof scope.get === 'function') { const viaGet = scope.get(key); if (viaGet) return viaGet } } catch { /* */ }
+        try { if (scope[key]) return scope[key] } catch { /* */ }
+      }
       return null
     }
     function __lookup(name) {
@@ -736,67 +740,111 @@ window.__ModuleLoader__.load({
         if (countEl && countEl.textContent !== text) countEl.textContent = text
       } catch { /* */ }
     }
+    var ROW_STATE_ATTR = 'data-dsh-time-bucket-ws-row'
+    var ROW_STYLE_ID = 'dsh-session-time-bucket-style'
+    // Desktop hover-mode contract: resting reveals directory→time→pin/windows;
+    // row hover / keyboard focus / open menu reveals branch→time-independent actions.
+    // The selectors outrank dsh-ssh's .sessionMetaLine without touching its DOM.
+    var ROW_STYLE_TEXT = [
+      '@media (hover: hover) {',
+      '  [data-row-key^="session:"][data-dsh-time-bucket-ws-row="1"] > [data-dsh-ssh-session-meta-line] { display: none; }',
+      '  [data-row-key^="session:"][data-dsh-time-bucket-ws-row="1"]:hover > [data-dsh-ssh-session-meta-line],',
+      '  [data-row-key^="session:"][data-dsh-time-bucket-ws-row="1"][class*="menuOpen"] > [data-dsh-ssh-session-meta-line],',
+      '  html[data-input-modality="keyboard"] [data-row-key^="session:"][data-dsh-time-bucket-ws-row="1"]:focus-within > [data-dsh-ssh-session-meta-line] { display: flex; }',
+      '}',
+      '[data-dsh-time-bucket-ws-row="1"] > [class*="rowResting"] { flex: 0 1 auto; min-width: 0; }',
+    ].join('\n')
+    /** Install or refresh our single row-layout stylesheet (idempotent). */
+    function ensureRowStyle() {
+      try {
+        const head = document.head || document.documentElement
+        if (!head) return
+        let style = document.getElementById(ROW_STYLE_ID)
+        if (!style) {
+          style = document.createElement('style')
+          style.id = ROW_STYLE_ID
+          style.textContent = ROW_STYLE_TEXT
+          head.appendChild(style)
+        } else if (style.textContent !== ROW_STYLE_TEXT) {
+          style.textContent = ROW_STYLE_TEXT
+        }
+      } catch { /* DOM may be mid-navigation */ }
+    }
+    function removeRowStyle() {
+      try {
+        const style = document.getElementById(ROW_STYLE_ID)
+        if (style && style.parentElement) style.parentElement.removeChild(style)
+      } catch { /* */ }
+    }
     /**
-     * Inject/refresh the [工作区] span directly before the official title.
-     * Mirrors the core slot→title geometry: the 4px lead gap moves from the
-     * title's margin to the prefix span, so the official layout is unchanged.
+     * Put [工作区] in the official rowResting cell (before relative time /
+     * pinned indicator). It stays in the row's flex flow so it can ellipsize;
+     * the title is never prefixed or restyled in normal operation.
      */
     function ensureWsPrefix(domRow, row, ungroupedLabel) {
-      const text = wsPrefixText(row, ungroupedLabel)
-      const parent = domRow.titleEl.parentElement
-      if (!parent) return
-      let ws = null
-      try { ws = parent.querySelector('[data-dsh-time-bucket-ws]') } catch { /* */ }
-      if (!text) {
-        if (ws) { try { ws.remove() } catch { /* */ } }
-        try { domRow.titleEl.style.marginLeft = '' } catch { /* */ }
-        return
-      }
-      if (!ws) {
-        ws = el('span', {
-          'data-dsh-time-bucket-ws': '1',
-          style: {
-            flex: 'none', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
-            maxWidth: '40%', fontSize: '12px', lineHeight: '20px',
-            color: 'var(--dsw-alias-label-tertiary, #8a8a8e)',
-          },
-        })
-        parent.insertBefore(ws, domRow.titleEl)
-      }
-      if (ws.textContent !== text) ws.textContent = text
-      // Prefix must sit immediately before the title: when the core inserts
-      // its own nodes (e.g. the status slot appearing on a running row) it
-      // anchors them before the title, so re-assert our position (no-op when
-      // already correct — MutationObserver idempotency).
-      if (ws.nextElementSibling !== domRow.titleEl) {
-        try { parent.insertBefore(ws, domRow.titleEl) } catch { /* */ }
-      }
-      // Official geometry: slot -> 4px -> prefix-title. The title owns the
-      // 4px margin in the core; hand that gap to the prefix and zero the
-      // title's, keeping total spacing identical (flat rows without a status
-      // slot have zero lead gap in the core too).
-      const wantGap = domRow.hasSlot ? '4px' : '0px'
-      try { if (ws.style.marginLeft !== wantGap) ws.style.marginLeft = wantGap } catch { /* */ }
-      try { if (domRow.titleEl.style.marginLeft !== '0px') domRow.titleEl.style.marginLeft = '0px' } catch { /* */ }
-    }
-    function removeWsPrefix(domRow) {
       try {
-        const parent = domRow.titleEl && domRow.titleEl.parentElement
-        let ws = parent && parent.querySelector('[data-dsh-time-bucket-ws]')
-        if (ws) ws.remove()
-        if (domRow.titleEl) domRow.titleEl.style.marginLeft = ''
+        const rowEl = domRow && domRow.el
+        if (!rowEl) return
+        const text = wsPrefixText(row, ungroupedLabel)
+        if (!text) { removeWsPrefix(rowEl, domRow.titleEl); return }
+        let resting = null
+        try {
+          const found = rowEl.querySelector('[class*="rowResting"]')
+          if (found && found.parentElement === rowEl) resting = found
+        } catch { /* */ }
+        if (!resting) { removeWsPrefix(rowEl, domRow.titleEl); return }
+        let ws = null
+        try {
+          const oldPrefixes = Array.from(rowEl.querySelectorAll('[data-dsh-time-bucket-ws]'))
+          for (const node of oldPrefixes) {
+            if (!ws && node.parentElement === resting) ws = node
+            else { try { node.remove() } catch { /* */ } }
+          }
+        } catch { /* */ }
+        if (!ws) {
+          ws = el('span', {
+            'data-dsh-time-bucket-ws': '1',
+            style: {
+              flex: '0 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+              fontSize: '12px', lineHeight: '20px', color: 'var(--dsw-alias-label-tertiary, #8a8a8e)',
+            },
+          })
+          resting.insertBefore(ws, resting.firstChild)
+        }
+        if (ws.textContent !== text) ws.textContent = text
+        // Core/third-party inserts may reorder the resting children; re-assert first.
+        if (resting.firstElementChild !== ws) {
+          try { resting.insertBefore(ws, resting.firstChild) } catch { /* */ }
+        }
+        // Remove an inline zero left by versions that put the prefix before the
+        // title, so the original title margin is visible again after hot reload.
+        try { if (domRow.titleEl && domRow.titleEl.style.marginLeft === '0px') domRow.titleEl.style.marginLeft = '' } catch { /* */ }
+        ensureRowStyle()
+        if (rowEl.getAttribute(ROW_STATE_ATTR) !== '1') rowEl.setAttribute(ROW_STATE_ATTR, '1')
+      } catch { /* never break core rendering */ }
+    }
+    /** Remove every own prefix in the row (including stale placements) and its marker. */
+    function removeWsPrefix(rowEl, titleEl) {
+      try {
+        if (rowEl) {
+          const prefixes = Array.from(rowEl.querySelectorAll('[data-dsh-time-bucket-ws]'))
+          for (const ws of prefixes) { try { ws.remove() } catch { /* */ } }
+          rowEl.removeAttribute(ROW_STATE_ATTR)
+        }
+        if (titleEl && titleEl.style && titleEl.style.marginLeft === '0px') titleEl.style.marginLeft = ''
       } catch { /* */ }
     }
     /** Remove every injected node and unfold every row (exit / search guard). */
     function clearEnhancements() {
       for (const [elm, info] of __mapped) {
-        removeWsPrefix(info)
+        removeWsPrefix(elm, info && info.titleEl)
         try { elm.style.display = '' } catch { /* */ }
         try { if (info && info.wrapper) info.wrapper.style.display = '' } catch { /* */ }
       }
       __mapped = new Map()
       for (const header of __headers.values()) { try { header.remove() } catch { /* */ } }
       __headers = new Map()
+      removeRowStyle()
     }
 
     // --- reconciliation -------------------------------------------------------
@@ -869,7 +917,7 @@ window.__ModuleLoader__.load({
         const row = mapped[i]
         if (!row) {
           if (old.has(domRow.el)) {
-            removeWsPrefix(domRow)
+            removeWsPrefix(domRow.el, domRow.titleEl)
             try { domRow.el.style.display = '' } catch { /* */ }
             try { if (domRow.wrapper) domRow.wrapper.style.display = '' } catch { /* */ }
           }
@@ -884,7 +932,7 @@ window.__ModuleLoader__.load({
       }
       for (const [elm, info] of old) {
         if (!__mapped.has(elm)) {
-          removeWsPrefix(info)
+          removeWsPrefix(elm, info && info.titleEl)
           try { elm.style.display = '' } catch { /* */ }
           try { if (info && info.wrapper) info.wrapper.style.display = '' } catch { /* */ }
         }
@@ -1089,6 +1137,7 @@ window.__ModuleLoader__.load({
           __mode = false; __core = null
           __mapped = new Map()
           __headers = new Map()
+          removeRowStyle()
           __pending = false
           __dragging = false
           __exitOrder = null

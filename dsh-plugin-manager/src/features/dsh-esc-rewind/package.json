@@ -1,6 +1,6 @@
 {
   "name": "dsh-esc-rewind",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Keyboard + command rewind for the DSH Web conversation. ESC once stops the running turn; ESC again rewinds the whole just-stopped exchange (fork a branch from the previous completed turn, restore the prompt into the composer); the `/rewind` slash command restarts from any historical exchange. Client-driven via the official sessions (fork/create/binding) and uiWorkspace (openSession — the 0.2.0 home of the switch-session verb), workspaces (archive), conversation (cancel/updateQueue/draft images), uiConversation (node snapshots) and commandUi (popupSelect contribution) services. Optional DELETE mode: a session-header toggle (archive ⇄ permanently delete the old session after a rewind) persisted through the `esc-rewind` settings namespace, with a small self-hosted half (src/index.js) serving the delete endpoint/tool — no dependency on any third-party delete implementation.",
   "type": "module",
   "license": "MIT",
@@ -27,7 +27,7 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": "^0.2.0-rc.1 || ^0.3.0-rc.2"
+    "dsh": ">=0.2.0-rc.1"
   },
   "main": "src/index.js",
   "exports": {
@@ -41,10 +41,10 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-api-session-controller": "^0.2.0-rc.1 || ^0.3.0-rc.2",
-    "@deepseek-ai/dsh-api-workspace-controller": "^0.2.0-rc.1 || ^0.3.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-commands": "^0.2.0-rc.1 || ^0.3.0-rc.2",
-    "@deepseek-ai/dsh-client-ui-conversation": "^0.2.0-rc.1 || ^0.3.0-rc.2",
-    "@deepseek-ai/dsh-tools": "^0.2.0-rc.1 || ^0.3.0-rc.2"
+    "@deepseek-ai/dsh-api-session-controller": ">=0.2.0-rc.1",
+    "@deepseek-ai/dsh-api-workspace-controller": ">=0.2.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-commands": ">=0.2.0-rc.1",
+    "@deepseek-ai/dsh-client-ui-conversation": ">=0.2.0-rc.1",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-rc.1"
   }
 }

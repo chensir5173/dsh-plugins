@@ -7,7 +7,6 @@ import {
   CONFIG_SCHEMA_VERSION,
   DEFAULT_FEATURE_SCHEMAS,
   FEATURE_IDS,
-  RESOURCE_WHITELIST,
 } from '../src/config-schema.js'
 import {
   CONFIG_WRITE_RECEIPT,
@@ -211,10 +210,11 @@ test('首次更新原子创建版本化配置，校验字段并支持替换与�
   assert.equal(fs.existsSync(target), false, '全为默认值时不留空文件')
 })
 
-test('默认 schema 覆盖现有功能与新额度配置，金额使用整数分', async () => {
-  assert.equal(FEATURE_IDS.length, 11)
+test('默认 schema 覆盖现有十个功能，已移除的额度功能被拒绝', async () => {
+  assert.equal(FEATURE_IDS.length, 10)
   assert.deepEqual(Object.keys(DEFAULT_FEATURE_SCHEMAS).sort(), [...FEATURE_IDS].sort())
-  assert.deepEqual(RESOURCE_WHITELIST['ai-quota-guard'], ['sources', 'calendars'])
+  assert.equal(FEATURE_IDS.includes('ai-quota-guard'), false)
+  assert.equal(Object.hasOwn(DEFAULT_FEATURE_SCHEMAS, 'ai-quota-guard'), false)
 
   const profile = freshProfile()
   const store = createConfigStore({ profileDir: profile })
@@ -251,27 +251,10 @@ test('默认 schema 覆盖现有功能与新额度配置，金额使用整数分
   assert.deepEqual(notify.env, {})
   assert.deepEqual(notify.rules, [])
 
-  const quota = store.describe('ai-quota-guard').settings
-  assert.equal(quota.monthlyBudgetCents, 500000)
-  assert.equal(quota.dailyGuaranteeCents, 2000)
-  assert.equal(quota.yellowBufferCents, 10000)
-  assert.equal(quota.personalLimitCents, null)
-  assert.deepEqual(quota.guaranteeModels, [])
-  assert.equal(quota.showSidebar, true)
-  assert.equal(quota.sessionPanelMode, 'compact')
-  assert.equal(quota.showComposer, true)
-  assert.equal(quota.alertsEnabled, true)
-
-  const saved = await store.update('ai-quota-guard', {
-    monthlyBudgetCents: 600000,
-    personalLimitCents: 30000,
-    guaranteeModels: ['model-a'],
-  }, { expectedRevision: EMPTY_REVISION })
-  assert.equal(saved.settings.monthlyBudgetCents, 600000)
-  assert.equal(saved.settings.personalLimitCents, 30000)
-  assert.deepEqual(saved.settings.guaranteeModels, ['model-a'])
-  await assertRejectsCode(store.update('ai-quota-guard', { monthlyBudgetCents: 1.5 }, { expectedRevision: saved.revision }), 'invalid-settings')
-  await assertRejectsCode(store.update('ai-quota-guard', { monthlyBudgetCents: -1 }, { expectedRevision: saved.revision }), 'invalid-settings')
+  assert.throws(() => store.describe('ai-quota-guard'), (e) => e.code === 'unknown-feature')
+  await assertRejectsCode(store.update('ai-quota-guard', { monthlyBudgetCents: 600000 }, { expectedRevision: EMPTY_REVISION }), 'unknown-feature')
+  assert.equal(fs.existsSync(configPath(profile, 'ai-quota-guard')), false)
+  assert.equal(store.list().some((item) => item.id === 'ai-quota-guard'), false)
 
   // 其它功能字段约束
   await assertRejectsCode(store.update('session-title-regenerate', { reasoningEffort: 'Bad!' }, { expectedRevision: EMPTY_REVISION }), 'invalid-settings')
@@ -963,115 +946,6 @@ test('一次性导入只补缺失且不复活，重跑零写，损坏或记录�
   }
 })
 
-test('资源仅白名单：合法 JSON 枚举、坏项隔离、大小与数量上限', async () => {
-  const profile = freshProfile()
-  const store = createConfigStore({
-    profileDir: profile,
-    resourceLimits: {
-      sources: { maxFiles: 4, maxBytes: 128 },
-      calendars: { maxFiles: 4, maxBytes: 128 },
-    },
-  })
-  const empty = store.listResources('ai-quota-guard', 'sources')
-  assert.deepEqual(empty, { id: 'ai-quota-guard', resource: 'sources', items: [], errors: [] })
-  assert.equal(fs.existsSync(path.join(profile, '.plugin-manager')), false, '只读资源枚举不创建目录')
-
-  const sourcesDir = path.join(configDir(profile), 'ai-quota-guard', 'sources')
-  fs.mkdirSync(sourcesDir, { recursive: true })
-  const goodText = JSON.stringify({ id: 'good', amount: 12 })
-  fs.writeFileSync(path.join(sourcesDir, 'good.json'), goodText)
-  fs.writeFileSync(path.join(sourcesDir, 'broken.json'), '{bad')
-  fs.writeFileSync(path.join(sourcesDir, 'big.json'), 'x'.repeat(200))
-  fs.writeFileSync(path.join(sourcesDir, 'ignore.txt'), 'not-json')
-  const outside = path.join(profile, 'outside-resource')
-  fs.mkdirSync(outside, { recursive: true })
-  fs.writeFileSync(path.join(outside, 'leak.json'), JSON.stringify({ id: 'leak' }))
-  makeDirLink(outside, path.join(sourcesDir, 'link.json'))
-
-  const listed = store.listResources('ai-quota-guard', 'sources')
-  assert.deepEqual(listed.items.map((item) => item.name), ['good.json'])
-  assert.deepEqual(listed.items[0].value, { id: 'good', amount: 12 })
-  assert.equal(listed.items[0].text, goodText)
-  assert.equal(listed.items[0].size, Buffer.byteLength(goodText))
-  assert.deepEqual(
-    listed.errors.map((item) => [item.name, item.code]).sort(),
-    [
-      ['big.json', 'resource-too-large'],
-      ['broken.json', 'invalid-json'],
-      ['link.json', 'link-rejected'],
-    ].sort(),
-  )
-
-  const one = store.readResource('ai-quota-guard', 'sources', 'good.json')
-  assert.equal(one.name, 'good.json')
-  assert.equal(one.text, goodText)
-  assert.deepEqual(one.value, { id: 'good', amount: 12 })
-  assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', 'broken.json'), 'invalid-json')
-  assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', 'big.json'), 'resource-too-large')
-  assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', 'link.json'), 'link-rejected')
-  assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', 'missing.json'), 'resource-not-found')
-  assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', '../sources/good.json'), 'invalid-resource-path')
-  assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', '..\\x.json'), 'invalid-resource-path')
-  assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', 'ignore.txt'), 'invalid-resource-path')
-  assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', ''), 'invalid-resource-path')
-  assertThrowsCode(() => store.readResource('ai-quota-guard', 'secrets', 'good.json'), 'resource-not-allowed')
-  assertThrowsCode(() => store.listResources('ai-quota-guard', 'secrets'), 'resource-not-allowed')
-  assertThrowsCode(() => store.listResources('ai-quota-guard', '../sources'), 'resource-not-allowed')
-  assertThrowsCode(() => store.listResources('terminal-font', 'sources'), 'resource-not-allowed')
-  assert.deepEqual(store.listResources('ai-quota-guard', 'calendars'), {
-    id: 'ai-quota-guard',
-    resource: 'calendars',
-    items: [],
-    errors: [],
-  })
-})
-
-test('资源枚举限制文件数量并拒绝资源目录链接', async () => {
-  // 数量上限
-  {
-    const profile = freshProfile()
-    const store = createConfigStore({
-      profileDir: profile,
-      resourceLimits: { sources: { maxFiles: 2, maxBytes: 1024 } },
-    })
-    const sourcesDir = path.join(configDir(profile), 'ai-quota-guard', 'sources')
-    fs.mkdirSync(sourcesDir, { recursive: true })
-    for (const name of ['c.json', 'a.json', 'b.json']) {
-      fs.writeFileSync(path.join(sourcesDir, name), JSON.stringify({ id: name }))
-    }
-    const listed = store.listResources('ai-quota-guard', 'sources')
-    assert.deepEqual(listed.items.map((item) => item.name), ['a.json', 'b.json'])
-    assert.ok(listed.errors.some((item) => item.code === 'resource-too-many'))
-  }
-
-  // sources 目录为链接（目录联接）
-  {
-    const profile = freshProfile()
-    const featureDir = path.join(configDir(profile), 'ai-quota-guard')
-    fs.mkdirSync(featureDir, { recursive: true })
-    const outside = path.join(root, 'outside-sources')
-    fs.mkdirSync(outside, { recursive: true })
-    fs.writeFileSync(path.join(outside, 'good.json'), JSON.stringify({ id: 'outside' }))
-    makeDirLink(outside, path.join(featureDir, 'sources'))
-    const store = createConfigStore({ profileDir: profile })
-    assertThrowsCode(() => store.listResources('ai-quota-guard', 'sources'), 'link-rejected')
-    assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', 'good.json'), 'link-rejected')
-  }
-
-  // 功能资源目录整体为链接
-  {
-    const profile = freshProfile()
-    const outside = path.join(root, 'outside-feature')
-    fs.mkdirSync(path.join(outside, 'sources'), { recursive: true })
-    fs.writeFileSync(path.join(outside, 'sources', 'good.json'), JSON.stringify({ id: 'outside' }))
-    fs.mkdirSync(configDir(profile), { recursive: true })
-    makeDirLink(outside, path.join(configDir(profile), 'ai-quota-guard'))
-    const store = createConfigStore({ profileDir: profile })
-    assertThrowsCode(() => store.listResources('ai-quota-guard', 'sources'), 'link-rejected')
-    assertThrowsCode(() => store.readResource('ai-quota-guard', 'sources', 'good.json'), 'link-rejected')
-  }
-})
-
 test('列表对损坏项隔离，扩展 schema 只影响当前实例', async () => {
   const profile = freshProfile()
   const store = createConfigStore({ profileDir: profile })
@@ -1175,46 +1049,11 @@ test('序列化后超限在备份与暂存前拒绝，旧值、备份与可读�
   const tinyProfile = freshProfile()
   const tiny = createConfigStore({ profileDir: tinyProfile, maxConfigBytes: 64 })
   await assertRejectsCode(
-    tiny.update('ai-quota-guard', { monthlyBudgetCents: 123 }, { expectedRevision: EMPTY_REVISION }),
+    tiny.update('terminal-font', { monoFont: 'x'.repeat(64) }, { expectedRevision: EMPTY_REVISION }),
     'config-too-large',
   )
   assert.equal(fs.existsSync(configDir(tinyProfile)), false)
   assert.equal(fs.existsSync(path.join(tinyProfile, '.plugin-manager', 'config-backups')), false)
-})
-
-test('资源枚举与单文件读取采用同一文件名规则', async () => {
-  const profile = freshProfile()
-  const dir = path.join(profile, '.plugin-manager', 'config', 'ai-quota-guard', 'sources')
-  fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(path.join(dir, 'good.json'), '{"ok":1}')
-  fs.writeFileSync(path.join(dir, 'b-2.json'), '{"ok":2}')
-  const badNames = ['bad name.json', '-bad.json', 'bad!.json']
-  for (const name of [...badNames, '.hidden.json', 'upper.JSON', 'data.txt']) {
-    fs.writeFileSync(path.join(dir, name), '{}')
-  }
-  const store = createConfigStore({ profileDir: profile })
-  const listed = store.listResources('ai-quota-guard', 'sources')
-  assert.deepEqual(listed.items.map((item) => item.name), ['b-2.json', 'good.json'])
-  assert.deepEqual(
-    listed.errors.map((entry) => [entry.name, entry.code]).sort(),
-    badNames.map((name) => [name, 'invalid-resource-path']).sort(),
-  )
-  for (const item of listed.items) {
-    const single = store.readResource('ai-quota-guard', 'sources', item.name)
-    assert.equal(single.name, item.name)
-    assert.deepEqual(single.value, item.value)
-  }
-  for (const name of [...badNames, '.hidden.json', 'upper.JSON', `${'a'.repeat(251)}.json`]) {
-    assertThrowsCode(
-      () => store.readResource('ai-quota-guard', 'sources', name),
-      'invalid-resource-path',
-    )
-  }
-  // 255 字符仍是合法文件名（仅因不存在而 resource-not-found）。
-  assertThrowsCode(
-    () => store.readResource('ai-quota-guard', 'sources', `${'a'.repeat(250)}.json`),
-    'resource-not-found',
-  )
 })
 
 test('notify-hub 真实归一化结构与默认值兼容，pass 仅允许空值或安全引用', async () => {

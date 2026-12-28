@@ -3,9 +3,9 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import http from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
+import http from 'node:http'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(here, '..', '..')
@@ -109,109 +109,6 @@ function makeHandler({ fail = false } = {}) {
   }
 }
 
-// A11 — real-manager mount harness: the manager still calls ctx.plugin() for every
-// enabled feature, but for the quota guard the fake fiber actually runs the real
-// apply(ctx, config, host) with a host-like inner ctx, so route registration,
-// service reads, session events and cleanup all go through real guard code.
-function makeQuotaMountCtx({ services = {} } = {}) {
-  const calls = { plugins: [], disposed: [], serviceReads: [], events: [], guards: [] }
-  const listeners = new Map()
-  const cleanups = []
-  const serviceMap = { ...services }
-  const innerCtx = {
-    get(name) { calls.serviceReads.push({ from: 'inner', name }); return serviceMap[name] },
-    on(name, listener) {
-      calls.events.push(name)
-      if (!listeners.has(name)) listeners.set(name, new Set())
-      listeners.get(name).add(listener)
-      return () => { listeners.get(name).delete(listener) }
-    },
-    effect(fn) { const d = fn(); if (typeof d === 'function') cleanups.push(d); return d },
-    inject() {},
-    emit(name, ...args) {
-      const set = listeners.get(name)
-      if (set) for (const l of [...set]) l(...args)
-      return set ? set.size : 0
-    },
-    listenerCount(name) { return listeners.has(name) ? listeners.get(name).size : 0 },
-  }
-  const ctx = {
-    logger: console,
-    calls,
-    innerCtx,
-    serviceMap,
-    cleanups,
-    get(name) { calls.serviceReads.push({ from: 'manager', name }); return serviceMap[name] },
-    plugin(mod, cfg) {
-      calls.plugins.push({ name: mod.name, config: cfg, mod })
-      if (mod.name === 'dsh-ai-quota-guard' && typeof mod.apply === 'function') {
-        const ret = mod.apply(innerCtx, cfg)
-        if (ret && typeof ret.getState === 'function') calls.guards.push(ret)
-      }
-      let disposed = false
-      return {
-        state: 3,
-        dispose: async () => {
-          if (disposed) return
-          disposed = true
-          calls.disposed.push(mod.name)
-          for (const d of cleanups.splice(0)) { try { d() } catch {} }
-        },
-      }
-    },
-  }
-  return ctx
-}
-
-function makeGuardRes() {
-  const res = { statusCode: 0, headers: {}, text: '', body: null, ended: false }
-  res.setHeader = (key, value) => { res.headers[key.toLowerCase()] = value }
-  res.end = (chunk) => {
-    res.ended = true
-    res.text = chunk === undefined ? '' : String(chunk)
-    try { res.body = JSON.parse(res.text) } catch { res.body = null }
-  }
-  return res
-}
-
-function guardDeclaration() {
-  return {
-    schemaVersion: 1,
-    id: 'acme-balance',
-    label: 'Acme 虚构账单',
-    target: 'https://billing.example.test',
-    path: '/v1/quota',
-    networkPolicy: 'trusted',
-    timeoutMs: 5000,
-    credential: { ref: 'quota/acme-token', header: 'Authorization', prefix: 'Bearer ' },
-    mapping: {
-      balance: { path: 'data.wallet.available', unit: 'major' },
-      currency: 'data.wallet.currency',
-      period: 'data.billing.period',
-      asOf: { path: 'data.fetched_at', format: 'iso8601' },
-      monthSpend: { path: 'data.wallet.month_spent', unit: 'minor' },
-      todaySpend: {
-        path: 'data.usage.items',
-        models: ['model-alpha', 'model-beta'],
-        id: 'id',
-        model: 'model',
-        date: 'day',
-        amount: { path: 'cost', unit: 'major' },
-        currency: 'currency',
-      },
-    },
-  }
-}
-
-async function waitForGuard(predicate, label, timeoutMs = 3000) {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() > deadline) throw new Error('timed out waiting for guard: ' + label)
-    await new Promise((r) => setTimeout(r, 10))
-  }
-}
-
 // ---------------------------------------------------------------- fresh + zero-write rerun
 await test('fresh init writes v2 switches; second init reports state-file and performs zero writes', async () => {
   const p = makeProfile()
@@ -220,14 +117,19 @@ await test('fresh init writes v2 switches; second init reports state-file and pe
   assert.equal(report.migration, 'fresh')
   assert.deepEqual(report.mounted, [])
   assert.deepEqual(report.failed, {})
-  assert.ok(FEATURE_DEFS.length >= 10)
+  assert.equal(FEATURE_DEFS.length, 10)
+  const ids = FEATURE_DEFS.map((d) => d.id)
+  assert.equal(new Set(ids).size, 10)
+  assert.equal(ids.includes('ai-quota-guard'), false)
   let snap = featureSnapshot()
   assert.equal(snap.ok, true)
+  assert.equal(snap.data.features.some((f) => f.id === 'ai-quota-guard'), false)
   for (const f of snap.data.features) { assert.equal(f.enabled, false); assert.equal(f.active, false) }
   const doc = readJson(p.stateFile)
   assert.deepEqual(Object.keys(doc).sort(), ['switches', 'updatedAt', 'version'])
   assert.equal(doc.version, 2)
-  assert.equal(Object.keys(doc.switches).length, FEATURE_DEFS.length)
+  assert.equal(Object.keys(doc.switches).length, 10)
+  assert.equal(Object.hasOwn(doc.switches, 'ai-quota-guard'), false)
   assert.ok(Object.values(doc.switches).every((v) => v === false))
   assert.equal(fs.existsSync(path.join(p.pmDir, 'config')), false)
   assert.equal(ctx.calls.plugins.length, 0)
@@ -1020,347 +922,69 @@ await test('HTTP POST feature-settings reload keeps sensitive references redacte
   }
 })
 
-await test('ai-quota-guard is registered as the 11th built-in feature: default off, switch-only state, single bundled row', async () => {
-  assert.equal(FEATURE_DEFS.length, 11)
-  const IDs = FEATURE_DEFS.map((d) => d.id)
-  assert.equal(new Set(IDs).size, 11)
-  assert.ok(IDs.includes('ai-quota-guard'))
-  const def = FEATURE_DEFS.find((d) => d.id === 'ai-quota-guard')
-  assert.equal(def.dir, 'dsh-ai-quota-guard')
-  assert.equal(typeof def.label, 'string')
-  assert.ok(def.label.length > 0)
-  assert.equal(typeof def.description, 'string')
-  assert.ok(def.description.length > 0)
+await test('removed ai-quota-guard is rejected as an unknown feature with no mount or configuration write', async () => {
   const p = makeProfile()
   const ctx = makeCtx()
-  await initBuiltinFeatures(ctx, p, {})
-  const snap = featureSnapshot()
-  const f = featureOf(snap, 'ai-quota-guard')
-  assert.ok(f, 'ai-quota-guard missing from snapshot')
-  assert.equal(f.enabled, false)
-  assert.equal(f.active, false)
+  const report = await initBuiltinFeatures(ctx, p, {})
+  assert.equal(report.migration, 'fresh')
+  const envelope = getFeatureSettingsEnvelope('ai-quota-guard')
+  assert.equal(envelope.ok, false)
+  assert.equal(envelope.error.code, 'unknown-feature')
+  const mutation = await mutateFeatureSettings('ai-quota-guard', 'update', { monthlyBudgetCents: 600000 }, { expectedRevision: 'empty' })
+  assert.equal(mutation.ok, false)
+  assert.equal(mutation.error.code, 'unknown-feature')
+  await assert.rejects(() => setFeatureEnabled('ai-quota-guard', true), (e) => e.code === 'unknown-feature')
   assert.equal(ctx.calls.plugins.length, 0)
-  // features.json holds switches only: 11 boolean ids, nothing else.
-  const sw = readJson(p.stateFile)
-  assert.deepEqual(Object.keys(sw).sort(), ['switches', 'updatedAt', 'version'].sort())
-  assert.deepEqual(Object.keys(sw.switches).sort(), [...IDs].sort())
-  for (const id of IDs) assert.equal(typeof sw.switches[id], 'boolean')
-  // One bundle / one internal child / no sub-package install: the feature dir carries no bundle manifest or patch row.
-  const fdir = path.join(repoRoot, 'dsh-plugin-manager', 'src', 'features', 'dsh-ai-quota-guard')
-  assert.equal(fs.existsSync(path.join(fdir, 'cordis.patch.yml')), false)
-  assert.equal(fs.existsSync(path.join(fdir, 'dsh.bundle.json')), false)
-  const pkg = readJson(path.join(fdir, 'package.json'))
-  assert.equal(pkg.dsh && pkg.dsh.bundle, undefined)
-  // Enabling persists the switch and creates exactly one internal child plugin named after the feature dir.
-  await setFeatureEnabled('ai-quota-guard', true)
+  assert.equal(fs.existsSync(path.join(p.pmDir, 'config', 'ai-quota-guard.json')), false)
+  assert.equal(Object.hasOwn(readJson(p.stateFile).switches, 'ai-quota-guard'), false)
+  assert.equal(featureSnapshot().data.features.length, 10)
+})
+await test('state from 0.5.9 can keep a retired ai-quota-guard switch without blocking or mounting it; unknown switches still block', async () => {
+  const p = makeProfile()
+  const oldSwitches = Object.fromEntries(FEATURE_DEFS.map((def) => [def.id, false]))
+  oldSwitches['terminal-font'] = true
+  oldSwitches['ai-quota-guard'] = true
+  writeJson(p.stateFile, { version: 2, updatedAt: '2026-12-25T00:00:00.000Z', switches: oldSwitches })
+  const before = snapshotTree(p.root)
+  const ctx = makeCtx()
+  const report = await initBuiltinFeatures(ctx, p, {})
+  assert.equal(report.ok, true)
+  assert.equal(report.migration, 'state-file')
+  assert.deepEqual(report.mounted, ['terminal-font'])
+  assert.deepEqual(report.failed, {})
+  assert.equal(Object.hasOwn(report.switches, 'ai-quota-guard'), false)
   assert.equal(ctx.calls.plugins.length, 1)
-  assert.equal(ctx.calls.plugins[0].name, 'dsh-ai-quota-guard')
-  assert.equal(featureOf(featureSnapshot(), 'ai-quota-guard').active, true)
-  assert.equal(readJson(p.stateFile).switches['ai-quota-guard'], true)
-  assert.deepEqual(readJson(p.patchFile), [])
+  assert.equal(ctx.calls.plugins[0].name, 'dsh-terminal-font')
+  assert.deepEqual(snapshotTree(p.root), before, 'retired key is ignored without rewriting or touching legacy config')
+  assert.equal(featureSnapshot().data.features.length, 10)
+  assert.equal(featureOf(featureSnapshot(), 'terminal-font').enabled, true)
+  await setFeatureEnabled('terminal-font', false)
+  const saved = readJson(p.stateFile)
+  assert.equal(Object.hasOwn(saved.switches, 'ai-quota-guard'), false)
+  assert.equal(Object.keys(saved.switches).length, 10)
+  await disposeBuiltinFeatures(); __resetBuiltinForTests()
+  const other = makeProfile()
+  const raw = { version: 2, switches: { ...oldSwitches, 'never-shipped-feature': true } }
+  writeJson(other.stateFile, raw)
+  const rawBefore = snapshotTree(other.root)
+  const blocked = await initBuiltinFeatures(makeCtx(), other, {})
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.migration, 'blocked')
+  assert.equal(blocked.error.code, 'invalid-feature-state')
+  assert.deepEqual(snapshotTree(other.root), rawBefore)
 })
-
-await test('real manager mount: ai-quota-guard without a quotaNetwork service stays safely sleeping, zero requests and zero credential reads', async () => {
+await test('a retired feature switch with a non-boolean value still blocks migration without writing', async () => {
   const p = makeProfile()
-  const credCalls = []
-  const credentials = {
-    async readRecord(key) { credCalls.push(key); return { kind: 'api-key', key: 'fake-sentinel-not-used' } },
-    async resolve() { throw new Error('credentials.resolve must not be called') },
-    get() { throw new Error('credentials.get must not be called') },
-  }
-  const webRegs = []
-  const webServer = { register(reg) { const e = { registration: reg, active: true }; webRegs.push(e); return () => { e.active = false } } }
-  const ctx = makeQuotaMountCtx({ services: { credentials, webServer } })
-  const origFetch = globalThis.fetch
-  let globalFetchCalls = 0
-  globalThis.fetch = async () => { globalFetchCalls++; throw new Error('globalThis.fetch must never be used by the guard') }
-  try {
-    await initBuiltinFeatures(ctx, p, {})
-    await setFeatureEnabled('ai-quota-guard', true)
-    const f = featureOf(featureSnapshot(), 'ai-quota-guard')
-    assert.equal(f.enabled, true)
-    assert.equal(f.active, true)
-    assert.equal(f.error, null)
-    assert.equal(ctx.calls.guards.length, 1, 'real guard module must have been applied via the manager')
-    const guard = ctx.calls.guards[0]
-    await new Promise((r) => setImmediate(r))
-    await guard.whenIdle()
-    const st = guard.getState()
-    assert.equal(st.ok, false, JSON.stringify(st))
-    assert.equal(st.phase, 'sleeping')
-    assert.equal(st.reason, 'transport-unavailable')
-    assert.deepEqual([...st.gaps].sort(), ['network-signal-unavailable', 'transport-unavailable'])
-    assert.equal(st.capabilities.transport, false)
-    assert.equal(st.capabilities.networkSignal, false)
-    assert.equal(credCalls.length, 0, 'no credential read while sleeping')
-    assert.equal(globalFetchCalls, 0, 'no global fetch fallback')
-    // Manager must have asked the host for the optional service explicitly.
-    assert.ok(ctx.calls.serviceReads.some((r) => r.from === 'manager' && r.name === 'quotaNetwork'))
-    // The guard's own web route is registered and reports the sleeping state.
-    const entry = webRegs.find((e) => e.registration.path === '/__dsh-ai-quota-guard')
-    assert.ok(entry, 'guard HTTP route not registered')
-    const res = makeGuardRes()
-    await entry.registration.handler({ method: 'GET', url: '/__dsh-ai-quota-guard/state', headers: { host: '127.0.0.1:3080', 'x-dsh-plugin': 'dsh-ai-quota-guard' } }, res)
-    assert.equal(res.statusCode, 200, res.text)
-    assert.equal(res.body.ok, false)
-    assert.equal(res.body.phase, 'sleeping')
-    assert.equal(res.body.reason, 'transport-unavailable')
-    // Other features remain unaffected by the sleeping guard.
-    await setFeatureEnabled('terminal-font', true)
-    assert.equal(featureOf(featureSnapshot(), 'terminal-font').active, true)
-    assert.equal(featureOf(featureSnapshot(), 'terminal-font').error, null)
-    assert.equal(featureOf(featureSnapshot(), 'ai-quota-guard').active, true)
-  } finally {
-    globalThis.fetch = origFetch
-  }
+  const raw = { version: 2, switches: { 'terminal-font': true, 'ai-quota-guard': 'true' } }
+  writeJson(p.stateFile, raw)
+  const before = snapshotTree(p.root)
+  const ctx = makeCtx()
+  const report = await initBuiltinFeatures(ctx, p, {})
+  assert.equal(report.ok, false)
+  assert.equal(report.migration, 'blocked')
+  assert.equal(report.error.code, 'invalid-feature-state')
+  assert.deepEqual(snapshotTree(p.root), before)
+  assert.equal(ctx.calls.plugins.length, 0)
 })
 
-await test('real manager mount: ctx.get("quotaNetwork") controlled service is injected; guard uses scoped credential + controlled fetch and reacts to trust flip and session events', async () => {
-  const p = makeProfile()
-  const sourceDir = path.join(p.pmDir, 'config', 'ai-quota-guard', 'sources')
-  fs.mkdirSync(sourceDir, { recursive: true })
-  fs.writeFileSync(path.join(sourceDir, 'acme.json'), JSON.stringify(guardDeclaration(), null, 2))
-  // Calibrated workday calendars for the current and next year (isolated test profile).
-  const calDir = path.join(p.pmDir, 'config', 'ai-quota-guard', 'calendars')
-  fs.mkdirSync(calDir, { recursive: true })
-  const thisYear = new Date().getFullYear()
-  for (const y of [thisYear, thisYear + 1]) {
-    fs.writeFileSync(path.join(calDir, y + '.json'), JSON.stringify({ schemaVersion: 1, year: y, holidays: [], workdays: [] }))
-  }
-  const SECRET = 'fake-sentinel-secret-A11'
-  const credCalls = []
-  const credentials = {
-    async readRecord(key) { credCalls.push(key); return { kind: 'api-key', key: SECRET } },
-    async resolve() { throw new Error('credentials.resolve must not be called') },
-    get() { throw new Error('credentials.get must not be called') },
-  }
-  const webRegs = []
-  const webServer = { register(reg) { const e = { registration: reg, active: true }; webRegs.push(e); return () => { e.active = false } } }
-  let trustedFlag = true
-  const trustListeners = []
-  const fetchCalls = []
-  async function fetchImpl(url, init) {
-    fetchCalls.push({ url, init })
-    const now = Date.now()
-    const iso = new Date(now).toISOString()
-    const day = new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
-    const body = {
-      data: {
-        wallet: { available: '10000.00', currency: 'CNY', month_spent: 0 },
-        billing: { period: day.slice(0, 7) },
-        fetched_at: iso,
-        usage: { items: [{ id: 'row-1', model: 'model-alpha', day, cost: '8.00', currency: 'CNY' }] },
-      },
-    }
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
-  }
-  const quotaNetwork = {
-    trustedNetwork: () => trustedFlag,
-    fetchImpl,
-    onTrustedChange(listener) { trustListeners.push(listener); return () => { const i = trustListeners.indexOf(listener); if (i >= 0) trustListeners.splice(i, 1) } },
-  }
-  const ctx = makeQuotaMountCtx({ services: { credentials, webServer, quotaNetwork } })
-  try {
-    await initBuiltinFeatures(ctx, p, {})
-    await setFeatureEnabled('ai-quota-guard', true)
-    assert.equal(ctx.calls.guards.length, 1, 'real guard module must have been applied via the manager')
-    const guard = ctx.calls.guards[0]
-    await new Promise((r) => setImmediate(r))
-    await guard.whenIdle()
-    let st = guard.getState()
-    assert.equal(st.ok, true, JSON.stringify(st))
-    assert.equal(st.trusted, true)
-    assert.equal(st.capabilities.transport, true)
-    assert.equal(st.capabilities.networkSignal, true)
-    assert.equal(st.capabilities.credentialReader, true)
-    assert.equal(st.capabilities.stateStore, true)
-    assert.ok(ctx.calls.serviceReads.some((r) => r.from === 'manager' && r.name === 'quotaNetwork'), 'manager must read quotaNetwork via ctx.get')
-    assert.equal(trustListeners.length, 1, 'guard must subscribe to trust changes on the injected service')
-    assert.ok(ctx.calls.events.includes('session/event'), 'guard must subscribe to session/event')
-    assert.equal(fetchCalls.length, 0, 'no request before authorization')
-    assert.equal(credCalls.length, 0, 'no credential read before authorization')
-    const entry = webRegs.find((e) => e.registration.path === '/__dsh-ai-quota-guard')
-    assert.ok(entry, 'guard HTTP route not registered')
-    const headers = { host: '127.0.0.1:3080', 'x-dsh-plugin': 'dsh-ai-quota-guard' }
-    // GET /state through the route registered by the real guard on the manager's webServer service.
-    const stateRes = makeGuardRes()
-    await entry.registration.handler({ method: 'GET', url: '/__dsh-ai-quota-guard/state', headers }, stateRes)
-    assert.equal(stateRes.statusCode, 200, stateRes.text)
-    assert.equal(stateRes.body.ok, true)
-    assert.equal(stateRes.body.trusted, true)
-    const view0 = stateRes.body.sources.find((s) => s.id === 'acme-balance')
-    assert.ok(view0, 'configured source missing from state')
-    assert.match(view0.bindingDigest, /^[0-9a-f]{64}$/)
-    // Explicit authorization → one controlled fetch using only the dedicated credential scope.
-    const authRes = makeGuardRes()
-    await entry.registration.handler({ method: 'POST', url: '/__dsh-ai-quota-guard/authorize', headers, body: { sourceId: 'acme-balance', expectedBinding: view0.bindingDigest } }, authRes)
-    assert.equal(authRes.statusCode, 200, authRes.text)
-    assert.equal(authRes.body.ok, true, authRes.text)
-    const view = authRes.body.state.sources.find((s) => s.id === 'acme-balance')
-    assert.equal(view.authorized, true)
-    assert.equal(view.status, 'ok')
-    assert.equal(view.budget.level, 'green')
-    assert.equal(fetchCalls.length, 1)
-    assert.equal(fetchCalls[0].url, 'https://billing.example.test/v1/quota')
-    assert.equal(fetchCalls[0].init.headers.Authorization, `Bearer ${SECRET}`)
-    assert.deepEqual(credCalls, ['dsh-ai-quota-guard/acme-token'])
-    assert.equal(authRes.text.includes(SECRET), false, 'secret leaked in authorize response')
-    assert.equal(authRes.text.includes('billing.example.test'), false, 'upstream target leaked in authorize response')
-    await guard.whenIdle()
-    // Trust flips off via the injected service's listener: guard must sleep, clear budget, and not fetch.
-    trustedFlag = false
-    for (const l of [...trustListeners]) l(false)
-    await waitForGuard(() => guard.getState().trusted === false && guard.getState().phase === 'sleeping', 'sleep after trust loss')
-    await guard.whenIdle()
-    st = guard.getState()
-    assert.equal(st.trusted, false)
-    assert.equal(st.ok, false)
-    assert.equal(st.phase, 'sleeping')
-    assert.equal(st.reason, 'network-untrusted')
-    const afterLoss = (st.sources || []).find((s) => s.id === 'acme-balance')
-    assert.ok(!afterLoss || afterLoss.budget === null || afterLoss.budget === undefined, 'budget must be cleared when untrusted')
-    const fetchesAfterLoss = fetchCalls.length
-    assert.equal(fetchesAfterLoss, 1, 'untrusted guard must not fetch')
-    // Real host event while untrusted: turn/end reaches the subscribed guard but causes no fetch.
-    assert.ok(ctx.innerCtx.listenerCount('session/event') >= 1)
-    ctx.innerCtx.emit('session/event', { id: 'sess-a11' }, { type: 'turn/end' })
-    await new Promise((r) => setTimeout(r, 30))
-    await guard.whenIdle()
-    assert.equal(fetchCalls.length, fetchesAfterLoss, 'turn/end while untrusted must not fetch')
-    // Trust restored: guard wakes via the injected listener and becomes trusted/active again.
-    trustedFlag = true
-    for (const l of [...trustListeners]) l(true)
-    await waitForGuard(() => guard.getState().trusted === true && guard.getState().ok === true, 'wake after trust restore')
-    await guard.whenIdle()
-    st = guard.getState()
-    assert.equal(st.ok, true, JSON.stringify(st))
-    assert.equal(st.trusted, true)
-    // Manager unmount releases the route registration, session listener, trust subscription and disposes the guard.
-    await disposeBuiltinFeatures()
-    assert.equal(webRegs[0].active, false, 'route must be unregistered on dispose')
-    assert.equal(ctx.innerCtx.listenerCount('session/event'), 0, 'session/event listener must be removed on dispose')
-    assert.equal(trustListeners.length, 0, 'trust subscription must be released on dispose')
-    assert.equal(guard.getState().phase, 'disposed')
-  } finally {
-    await disposeBuiltinFeatures().catch(() => {})
-  }
-})
-
-await test('real manager: switching ai-quota-guard display mode is in-place and keeps the verified budget', async () => {
-  const p = makeProfile()
-  const sourceDir = path.join(p.pmDir, 'config', 'ai-quota-guard', 'sources')
-  fs.mkdirSync(sourceDir, { recursive: true })
-  fs.writeFileSync(path.join(sourceDir, 'acme.json'), JSON.stringify(guardDeclaration(), null, 2))
-  const calDir = path.join(p.pmDir, 'config', 'ai-quota-guard', 'calendars')
-  fs.mkdirSync(calDir, { recursive: true })
-  const thisYear = new Date().getFullYear()
-  for (const y of [thisYear, thisYear + 1]) {
-    fs.writeFileSync(path.join(calDir, y + '.json'), JSON.stringify({ schemaVersion: 1, year: y, holidays: [], workdays: [] }))
-  }
-  const credCalls = []
-  const credentials = {
-    async readRecord(key) { credCalls.push(key); return { kind: 'api-key', key: 'fake-display-mode-secret' } },
-  }
-  const webRegs = []
-  const webServer = { register(reg) { const e = { registration: reg, active: true }; webRegs.push(e); return () => { e.active = false } } }
-  let fetchCalls = 0
-  async function fetchImpl() {
-    fetchCalls += 1
-    const now = Date.now()
-    const iso = new Date(now).toISOString()
-    const day = new Date(now + 8 * 3600 * 1000).toISOString().slice(0, 10)
-    return new Response(JSON.stringify({
-      data: {
-        wallet: { available: '10000.00', currency: 'CNY', month_spent: 0 },
-        billing: { period: day.slice(0, 7) },
-        fetched_at: iso,
-        usage: { items: [{ id: 'row-1', model: 'model-alpha', day, cost: '8.00', currency: 'CNY' }] },
-      },
-    }), { status: 200, headers: { 'content-type': 'application/json' } })
-  }
-  const quotaNetwork = { trustedNetwork: () => true, fetchImpl }
-  const ctx = makeQuotaMountCtx({ services: { credentials, webServer, quotaNetwork } })
-  try {
-    await initBuiltinFeatures(ctx, p, {})
-    await setFeatureEnabled('ai-quota-guard', true)
-    assert.equal(ctx.calls.plugins.length, 1)
-    assert.equal(ctx.calls.guards.length, 1)
-    const originalGuard = ctx.calls.guards[0]
-    await new Promise((r) => setImmediate(r))
-    await originalGuard.whenIdle()
-    const envelope0 = getFeatureSettingsEnvelope('ai-quota-guard')
-    assert.equal(envelope0.ok, true, JSON.stringify(envelope0))
-    let revision = envelope0.value.revision
-    const source0 = originalGuard.getState().sources.find((s) => s.id === 'acme-balance')
-    assert.ok(source0 && source0.bindingDigest, 'guarded source binding missing')
-    const auth = await originalGuard.authorize(source0.id, source0.bindingDigest)
-    assert.equal(auth.binding, source0.bindingDigest)
-    await originalGuard.whenIdle()
-    const budget0 = originalGuard.getState().sources.find((s) => s.id === 'acme-balance').budget
-    assert.ok(budget0 && budget0.usable === true, 'test source must have a usable budget before the mode change')
-    assert.equal(fetchCalls, 1)
-    assert.equal(credCalls.length, 1)
-
-    // A display-only update must be applied through the live store view: same
-    // guard instance, same verified budget, no new request and no remount.
-    const detailed = await mutateFeatureSettings('ai-quota-guard', 'update', { sessionPanelMode: 'detailed' }, { expectedRevision: revision })
-    assert.equal(detailed.ok, true, JSON.stringify(detailed))
-    assert.equal(detailed.value.changed, true)
-    assert.equal(detailed.value.refreshRequired, false)
-    assert.equal(detailed.value.remounted, null)
-    assert.equal(ctx.calls.plugins.length, 1, 'display mode change must not rebuild the feature')
-    assert.equal(ctx.calls.guards.length, 1)
-    assert.equal(ctx.calls.disposed.length, 0)
-    const detailedState = originalGuard.getState()
-    assert.equal(detailedState.display.panelMode, 'detailed')
-    assert.equal(detailedState.sources.find((s) => s.id === 'acme-balance').budget.usable, true)
-    assert.equal(detailedState.sources.find((s) => s.id === 'acme-balance').budget.effectiveRemainingCents, budget0.effectiveRemainingCents)
-    assert.equal(fetchCalls, 1)
-    assert.equal(credCalls.length, 1)
-    revision = detailed.value.revision
-
-    const compact = await mutateFeatureSettings('ai-quota-guard', 'update', { sessionPanelMode: 'compact' }, { expectedRevision: revision })
-    assert.equal(compact.ok, true, JSON.stringify(compact))
-    assert.equal(compact.value.refreshRequired, false)
-    assert.equal(compact.value.remounted, null)
-    assert.equal(ctx.calls.plugins.length, 1)
-    assert.equal(ctx.calls.guards.length, 1)
-    const compactState = originalGuard.getState()
-    assert.equal(compactState.display.panelMode, 'compact')
-    assert.equal(compactState.sources.find((s) => s.id === 'acme-balance').budget.usable, true)
-    revision = compact.value.revision
-
-    // Resetting the display field to its default is also an in-place change.
-    const hidden = await mutateFeatureSettings('ai-quota-guard', 'update', { sessionPanelMode: 'hidden' }, { expectedRevision: revision })
-    assert.equal(hidden.ok, true, JSON.stringify(hidden))
-    assert.equal(hidden.value.remounted, null)
-    assert.equal(ctx.calls.plugins.length, 1)
-    revision = hidden.value.revision
-    const resetMode = await mutateFeatureSettings('ai-quota-guard', 'reset', undefined, { expectedRevision: revision, field: 'sessionPanelMode' })
-    assert.equal(resetMode.ok, true, JSON.stringify(resetMode))
-    assert.equal(resetMode.value.changed, true)
-    assert.equal(resetMode.value.refreshRequired, false)
-    assert.equal(resetMode.value.remounted, null)
-    assert.equal(originalGuard.getState().display.panelMode, 'compact')
-    assert.equal(originalGuard.getState().sources.find((s) => s.id === 'acme-balance').budget.usable, true)
-    assert.equal(ctx.calls.plugins.length, 1)
-    assert.equal(ctx.calls.guards.length, 1)
-
-    // Changing a real runtime setting still follows the full remount path.
-    const runtimeChange = await mutateFeatureSettings('ai-quota-guard', 'update', { yellowBufferCents: 20000 }, { expectedRevision: resetMode.value.revision })
-    assert.equal(runtimeChange.ok, true, JSON.stringify(runtimeChange))
-    assert.equal(runtimeChange.value.changed, true)
-    assert.equal(runtimeChange.value.remounted, true)
-    assert.equal(ctx.calls.plugins.length, 2)
-    assert.equal(ctx.calls.guards.length, 2)
-    assert.notEqual(ctx.calls.guards[1], originalGuard)
-  } finally {
-    await disposeBuiltinFeatures().catch(() => {})
-  }
-})
-
-console.log(`\nbuiltin-features: ${passed} passed, ${failures.length} failed`)
-if (failures.length) {
-  for (const f of failures) console.error('FAILED:', f.name)
-  process.exitCode = 1
-}
+console.log('\n' + passed + ' passed, ' + failures.length + ' failed'); if (failures.length) process.exit(1)

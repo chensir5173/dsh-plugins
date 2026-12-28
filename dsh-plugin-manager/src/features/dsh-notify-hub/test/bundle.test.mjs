@@ -359,7 +359,7 @@ function factoryApi() {
 }
 
 const disposers = []
-function mountSection() {
+function mountSection(settingsKey = 'remote.settings') {
   const api = factoryApi()
   let registered = null
   let section = null
@@ -369,7 +369,7 @@ function mountSection() {
   }
   const ctx = {
     slots,
-    get: (key) => (key === 'remote.settings' ? settingsStub : null),
+    get: (key) => (key === settingsKey ? settingsStub : null),
     effect: (fn) => { const disposer = fn(); if (typeof disposer === 'function') disposers.push(disposer) },
   }
   api.apply(ctx)
@@ -513,6 +513,22 @@ test('the master switch writes enabled:false through remote.settings', async () 
   assert.equal(settingsState.calls[0].ns, NS)
   assert.deepEqual(settingsState.calls[0].patch, { enabled: false })
   assert.equal(reloaded, false, 'no automatic reload after a write')
+})
+
+test('0.4: the master switch writes through a colon-only remote:settings service', async () => {
+  resetSettings()
+  const section = mountSection('remote:settings')
+  fresh()
+  section()
+  await settle()
+  const tree = await renderOnce(section)
+  const master = buttonByText(tree, '总开关')
+  assert.ok(master, 'master switch renders with the 0.4 spelling only')
+  master.props.onClick()
+  await settle()
+  assert.equal(settingsState.calls.length, 1, 'exactly one settings write')
+  assert.equal(settingsState.calls[0].ns, NS)
+  assert.deepEqual(settingsState.calls[0].patch, { enabled: false })
 })
 
 test('saving an edited rule writes the whole rules array', async () => {

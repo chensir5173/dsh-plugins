@@ -326,12 +326,17 @@ window.__ModuleLoader__.load({
 
     /** 读取一个 cordis 服务（先 get 再属性回退）。 */
     function __readService(ctx, name) {
-      try {
-        if (ctx && typeof ctx.get === 'function') {
-          const viaGet = ctx.get(name)
-          if (viaGet) return viaGet
-        }
-      } catch { /* unmounted or unknown: fall through */ }
+      // DSH 0.4 renamed associated services from dots to colons. Try the new
+      // canonical key first; 0.2/0.3 only know the dotted spelling.
+      const keys = name.indexOf('.') !== -1 ? [name.split('.').join(':'), name] : [name]
+      for (const key of keys) {
+        try {
+          if (ctx && typeof ctx.get === 'function') {
+            const viaGet = ctx.get(key)
+            if (viaGet) return viaGet
+          }
+        } catch { /* unmounted or unknown: next candidate */ }
+      }
       if (name.indexOf('.') !== -1) return null
       try {
         return (ctx && ctx[name]) || null
@@ -361,12 +366,8 @@ window.__ModuleLoader__.load({
      * - 调用样例：const commands = __readCommands(__ctx)
      */
     function __readCommands(scope) {
-      try {
-        if (scope && typeof scope.get === 'function') {
-          const viaGet = scope.get('remote.commands')
-          if (viaGet) return viaGet
-        }
-      } catch { /* 尚未注入：fall through 到兜底路径 */ }
+      const viaService = __readService(scope, 'remote.commands')
+      if (viaService) return viaService
       try {
         const root = scope && (typeof scope.get === 'function' ? scope.get('remote') : scope.remote)
         if (root && root.commands) return root.commands
@@ -382,6 +383,23 @@ window.__ModuleLoader__.load({
         if (found) return found
       }
       return null
+    }
+
+    /**
+     * 等待一个 remote 控制器就绪：0.4+ 注入冒号服务键，旧核心回退点分键。
+     * Cordis 4.3 会把旧点分键归一为同一服务，bound 防止两个回调重复绑定。
+     */
+    function __injectRemote(ctx, controller, accept) {
+      let bound = false
+      for (const key of ['remote:' + controller, 'remote.' + controller]) {
+        if (bound) break
+        try {
+          ctx.inject([key], (sub) => {
+            if (bound) return
+            if (accept(sub)) bound = true
+          })
+        } catch { /* 该版本不认识此拼写：继续尝试下一种 */ }
+      }
     }
 
     // --- shared flow ----------------------------------------------------------
@@ -794,12 +812,8 @@ window.__ModuleLoader__.load({
     /** 逐候选读取客户端 remote.settings 控制器（真实 ctx 未注入时裸属性会抛）。 */
     function readRemoteSettings(scope) {
       if (!scope) return null
-      try {
-        if (typeof scope.get === 'function') {
-          const viaGet = scope.get('remote.settings')
-          if (viaGet) return viaGet
-        }
-      } catch { /* 未挂载的名字：下一个候选 */ }
+      const viaService = __readService(scope, 'remote.settings')
+      if (viaService) return viaService
       try {
         const viaKey = scope['remote.settings']
         if (viaKey) return viaKey
@@ -827,12 +841,8 @@ window.__ModuleLoader__.load({
     /** 读取客户端 remote.models 控制器（0.3.0+；旧核心无此服务返回 null）。 */
     function readRemoteModels(scope) {
       if (!scope) return null
-      try {
-        if (typeof scope.get === 'function') {
-          const viaGet = scope.get('remote.models')
-          if (viaGet) return viaGet
-        }
-      } catch { /* 未注入 */ }
+      const viaService = __readService(scope, 'remote.models')
+      if (viaService) return viaService
       try { const viaKey = scope['remote.models']; if (viaKey) return viaKey } catch { /* guarded */ }
       let remote = null
       try { if (typeof scope.get === 'function') remote = scope.get('remote') || null } catch { /* guarded */ }
@@ -1253,20 +1263,27 @@ window.__ModuleLoader__.load({
      */
     function apply(ctx) {
       __ctx = ctx
-      // remote.commands 是 dotted 控制器：必须经 ctx.get('remote.commands') 或
-      // 注入作用域取得，直接读 bare `remote` 根的 .commands 会抛 without inject。
+      // remote 控制器必须经注入后的命名空间服务取得；0.4+ 是 remote:commands，
+      // 旧核心是 remote.commands。直接读 bare `remote` 根的 .commands 会抛 without inject。
       __commands = __readCommands(__ctx)
       if (!__commands) {
-        ctx.inject(['remote.commands'], (sub) => {
+        __injectRemote(ctx, 'commands', (sub) => {
+          const found = __readCommands(sub)
+          if (!found) return false
           __scope = sub
-          __commands = __readCommands(sub)
+          __commands = found
+          return true
         })
       }
       __models = readRemoteModels(__ctx)
       if (!__models) {
-        try {
-          ctx.inject(['remote.models'], (sub) => { __models = readRemoteModels(sub) })
-        } catch { /* 旧核心没有模型目录服务：设置页回退内置档位 */ }
+        // 旧核心没有模型目录服务时保持为空，设置页回退内置档位。
+        __injectRemote(ctx, 'models', (sub) => {
+          const found = readRemoteModels(sub)
+          if (!found) return false
+          __models = found
+          return true
+        })
       }
       __sessionsSvc = __lookup('sessions')
       if (!__sessionsSvc) {

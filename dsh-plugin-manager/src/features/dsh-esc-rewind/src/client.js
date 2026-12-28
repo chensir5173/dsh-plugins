@@ -1496,18 +1496,22 @@ window.__ModuleLoader__.load({
      */
     function readRemoteSettings(scope) {
       if (!scope) return null
-      // 1) sub.get('remote.settings') — an injected dotted name answers.
-      try {
-        if (typeof scope.get === 'function') {
-          const viaGet = scope.get('remote.settings')
-          if (viaGet) return viaGet
-        }
-      } catch { /* unmounted name: next candidate */ }
-      // 2) literal dotted key — how a scope can mount an injected dotted name.
-      try {
-        const viaKey = scope['remote.settings']
-        if (viaKey) return viaKey
-      } catch { /* guarded */ }
+      // 1) DSH 0.4+ canonical colon key first; older cores only know the dotted name.
+      for (const name of ['remote:settings', 'remote.settings']) {
+        try {
+          if (typeof scope.get === 'function') {
+            const viaGet = scope.get(name)
+            if (viaGet) return viaGet
+          }
+        } catch { /* unmounted name: next candidate */ }
+      }
+      // 2) literal key — how a scope can expose an injected associated name.
+      for (const name of ['remote:settings', 'remote.settings']) {
+        try {
+          const viaKey = scope[name]
+          if (viaKey) return viaKey
+        } catch { /* guarded */ }
+      }
       // 3) remote root, then its `settings` controller.
       let remote = null
       try {
@@ -2660,15 +2664,18 @@ window.__ModuleLoader__.load({
         }
       }
       try { bindSettings(ctx) } catch { /* the injects below still get a shot */ }
-      // Inject the dotted service name, and the bare remote root as a second
-      // chance: either scope can answer `remote.settings`.
+      // Inject both service spellings (colon exists in 0.4+; dotted in older
+      // cores), then the bare remote root as a last chance. bindSettings is idempotent.
       const injectSettings = (names) => {
         try {
           const disposer = ctx.inject(names, (sub) => bindSettings(sub))
           if (typeof disposer === 'function') disposers.push(disposer)
         } catch { /* absent: stays archive mode */ }
       }
-      if (!__settings || !__settingsEventsBound) injectSettings(['remote.settings'])
+      for (const name of ['remote:settings', 'remote.settings']) {
+        if (__settings && __settingsEventsBound) break
+        injectSettings([name])
+      }
       if (!__settings || !__settingsEventsBound) injectSettings(['remote'])
 
       // Register the /rewind contribution once commandUi is bound. The

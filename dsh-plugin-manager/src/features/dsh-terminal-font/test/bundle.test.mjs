@@ -462,6 +462,16 @@ test('readRemoteSettings walks the candidate chain', () => {
   assert.equal(hooks.readRemoteSettings(null), null)
   assert.equal(hooks.readRemoteSettings({ get: () => controller }), controller, 'dotted name through get()')
   assert.equal(
+    hooks.readRemoteSettings({ get: (n) => (n === 'remote:settings' ? controller : undefined) }),
+    controller,
+    '0.4 colon-associated name through get()',
+  )
+  assert.equal(
+    hooks.readRemoteSettings({ get: (n) => (n === 'remote:settings' ? controller : { wrong: true }) }),
+    controller,
+    '0.4 colon key wins when both spellings exist',
+  )
+  assert.equal(
     hooks.readRemoteSettings({ get: (n) => (n === 'remote' ? { settings: controller } : undefined) }),
     controller,
     'through the remote root',

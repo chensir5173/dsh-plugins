@@ -17,8 +17,6 @@ import {
   CONFIG_SCHEMA_VERSION,
   DEFAULT_FEATURE_SCHEMAS,
   FEATURE_IDS,
-  RESOURCE_LIMITS,
-  RESOURCE_WHITELIST,
   deepClone,
   deepEqual,
   defaultSettings,
@@ -137,7 +135,6 @@ export function createConfigStore(options = {}) {
   const lockStaleMs = Number.isFinite(options.lockStaleMs) && options.lockStaleMs > 0
     ? options.lockStaleMs
     : 30000
-  const resourceLimitOverrides = isPlainObject(options.resourceLimits) ? options.resourceLimits : {}
 
   /** @type {Map<string, {fields: Record<string, any>}>} */
   const schemas = new Map()
@@ -962,145 +959,6 @@ export function createConfigStore(options = {}) {
   }
 
   // ---------------------------------------------------------------------------
-  // 资源枚举
-  // ---------------------------------------------------------------------------
-
-  function resourceLimitsFor(featureId, resource) {
-    const allowed = RESOURCE_WHITELIST[featureId] || []
-    if (typeof resource !== 'string' || !allowed.includes(resource)) {
-      throw new ConfigStoreError('resource-not-allowed', 'resource is not allowed for this feature')
-    }
-    const base = RESOURCE_LIMITS[resource] || { maxFiles: 32, maxBytes: 128 * 1024 }
-    const override = isPlainObject(resourceLimitOverrides[resource]) ? resourceLimitOverrides[resource] : {}
-    return {
-      maxFiles: Number.isFinite(override.maxFiles) && override.maxFiles >= 0 ? override.maxFiles : base.maxFiles,
-      maxBytes: Number.isFinite(override.maxBytes) && override.maxBytes >= 0 ? override.maxBytes : base.maxBytes,
-    }
-  }
-
-  function parseResourceText(bytes) {
-    let text = bytes.toString('utf8')
-    const parseText = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text
-    return { text, value: JSON.parse(parseText) }
-  }
-
-  // listResources 与 readResource 共用同一文件名规则：枚举列为 items 的名字都必然可被读取，
-  // 不合规的 .json 文件名只进入 errors，隐藏文件与其它扩展名直接忽略。
-  function isValidResourceFileName(name) {
-    return typeof name === 'string'
-      && name.length <= 255
-      && /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/.test(name)
-  }
-
-  function listResources(id, resource) {
-    const featureId = requireFeature(id)
-    const limits = resourceLimitsFor(featureId, resource)
-    const chain = checkChain(['.plugin-manager', 'config', featureId, resource], 'dir')
-    const result = { id: featureId, resource, items: [], errors: [] }
-    if (!chain.exists) return result
-    let names
-    try {
-      names = fsImpl.readdirSync(chain.path).map((entry) => (typeof entry === 'string' ? entry : entry.name))
-    } catch {
-      throw new ConfigStoreError('resource-not-readable', 'failed to list resources')
-    }
-    names = names.filter((name) => typeof name === 'string' && !name.startsWith('.') && name.endsWith('.json')).sort()
-    let processed = 0
-    let limitReported = false
-    for (const name of names) {
-      if (processed >= limits.maxFiles) {
-        if (!limitReported) {
-          result.errors.push({ name: null, code: 'resource-too-many', message: 'too many resource files' })
-          limitReported = true
-        }
-        break
-      }
-      processed += 1
-      if (!isValidResourceFileName(name)) {
-        result.errors.push({ name, code: 'invalid-resource-path', message: 'invalid resource file name' })
-        continue
-      }
-      const entryPath = path.join(chain.path, name)
-      let stat
-      try {
-        stat = fsImpl.lstatSync(entryPath)
-      } catch {
-        result.errors.push({ name, code: 'resource-unreadable', message: 'failed to inspect resource file' })
-        continue
-      }
-      if (isLinkEntry(entryPath, stat)) {
-        result.errors.push({ name, code: 'link-rejected', message: 'links and junctions are not allowed in resources' })
-        continue
-      }
-      if (!stat.isFile()) {
-        result.errors.push({ name, code: 'resource-not-file', message: 'resource entry is not a regular file' })
-        continue
-      }
-      if (stat.size > limits.maxBytes) {
-        result.errors.push({ name, code: 'resource-too-large', message: 'resource file exceeds size limit' })
-        continue
-      }
-      let bytes
-      try {
-        bytes = fsImpl.readFileSync(entryPath)
-      } catch {
-        result.errors.push({ name, code: 'resource-unreadable', message: 'failed to read resource file' })
-        continue
-      }
-      if (bytes.length > limits.maxBytes) {
-        result.errors.push({ name, code: 'resource-too-large', message: 'resource file exceeds size limit' })
-        continue
-      }
-      try {
-        const parsed = parseResourceText(bytes)
-        result.items.push({ name, size: bytes.length, text: parsed.text, value: parsed.value })
-      } catch {
-        result.errors.push({ name, code: 'invalid-json', message: 'resource is not valid JSON' })
-      }
-    }
-    return result
-  }
-
-  function readResource(id, resource, name) {
-    const featureId = requireFeature(id)
-    const limits = resourceLimitsFor(featureId, resource)
-    if (!isValidResourceFileName(name)) {
-      throw new ConfigStoreError('invalid-resource-path', 'invalid resource file name')
-    }
-    const chain = checkChain(['.plugin-manager', 'config', featureId, resource, name], 'file')
-    if (!chain.exists) throw new ConfigStoreError('resource-not-found', 'resource file not found')
-    let stat
-    try {
-      stat = fsImpl.lstatSync(chain.path)
-    } catch {
-      throw new ConfigStoreError('resource-not-found', 'resource file not found')
-    }
-    if (isLinkEntry(chain.path, stat)) {
-      throw new ConfigStoreError('link-rejected', 'links and junctions are not allowed in resources')
-    }
-    if (!stat.isFile()) throw new ConfigStoreError('resource-not-file', 'resource entry is not a regular file')
-    if (stat.size > limits.maxBytes) {
-      throw new ConfigStoreError('resource-too-large', 'resource file exceeds size limit')
-    }
-    let bytes
-    try {
-      bytes = fsImpl.readFileSync(chain.path)
-    } catch {
-      throw new ConfigStoreError('resource-not-found', 'resource file not found')
-    }
-    if (bytes.length > limits.maxBytes) {
-      throw new ConfigStoreError('resource-too-large', 'resource file exceeds size limit')
-    }
-    let parsed
-    try {
-      parsed = parseResourceText(bytes)
-    } catch {
-      throw new ConfigStoreError('invalid-json', 'resource is not valid JSON')
-    }
-    return { id: featureId, resource, name, size: bytes.length, text: parsed.text, value: parsed.value }
-  }
-
-  // ---------------------------------------------------------------------------
   // 对外接口
   // ---------------------------------------------------------------------------
 
@@ -1344,8 +1202,6 @@ export function createConfigStore(options = {}) {
       return true
     },
 
-    listResources,
-    readResource,
   }
 
   return store

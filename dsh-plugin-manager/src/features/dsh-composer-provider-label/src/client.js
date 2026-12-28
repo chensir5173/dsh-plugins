@@ -552,17 +552,36 @@ window.__ModuleLoader__.load({
     var __remoteRoot = null
 
     function __readService(ctx, name) {
-      try {
-        if (ctx && typeof ctx.get === 'function') {
-          const viaGet = ctx.get(name)
-          if (viaGet) return viaGet
-        }
-      } catch { /* unknown or unmounted name: fall through */ }
+      // DSH 0.4 associated services use colons; older cores only know dots.
+      const keys = name.indexOf('.') !== -1 ? [name.split('.').join(':'), name] : [name]
+      for (const key of keys) {
+        try {
+          if (ctx && typeof ctx.get === 'function') {
+            const viaGet = ctx.get(key)
+            if (viaGet) return viaGet
+          }
+        } catch { /* unknown or unmounted name: next candidate */ }
+      }
       if (name.indexOf('.') !== -1) return null
       try {
         return (ctx && ctx[name]) || null
       } catch {
         return null
+      }
+    }
+
+    /** Wait for a service under its 0.4 colon key, falling back to the old dotted key. */
+    function __injectService(ctx, name, accept) {
+      const keys = name.indexOf('.') !== -1 ? [name.split('.').join(':'), name] : [name]
+      let bound = false
+      for (const key of keys) {
+        if (bound) break
+        try {
+          ctx.inject([key], (sub) => {
+            if (bound) return
+            if (accept(sub)) bound = true
+          })
+        } catch { /* this core may not know the spelling: try the next one */ }
       }
     }
 
@@ -1569,28 +1588,30 @@ window.__ModuleLoader__.load({
       // apply-time ctx answers get() with undefined for services mounted later).
       __session = __readRemoteController(ctx, 'session')
       if (!__session) {
-        ctx.inject(['remote.session'], (sub) => {
+        __injectService(ctx, 'remote.session', (sub) => {
           __scope = sub
           __session = __readRemoteController(sub, 'session')
           __notify()
+          return !!__session
         })
       }
       __models = __readRemoteController(ctx, 'models')
       if (!__models) {
-        try {
-          ctx.inject(['remote.models'], (sub) => {
-            __scope = sub
-            __models = __readRemoteController(sub, 'models')
-            __notify()
-          })
-        } catch { /* older core: session.modelCatalog fallback remains */ }
+        // Older cores may have no model catalog service: session.modelCatalog remains.
+        __injectService(ctx, 'remote.models', (sub) => {
+          __scope = sub
+          __models = __readRemoteController(sub, 'models')
+          __notify()
+          return !!__models
+        })
       }
       __settings = __readRemoteController(ctx, 'settings')
       if (!__settings) {
-        ctx.inject(['remote.settings'], (sub) => {
+        __injectService(ctx, 'remote.settings', (sub) => {
           __scope = sub
           __settings = __readRemoteController(sub, 'settings')
           __notify()
+          return !!__settings
         })
       }
       __sessions = __readService(ctx, 'sessions')

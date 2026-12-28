@@ -14,8 +14,11 @@ check('generated bundle contains exactly one __ModuleLoader__.load registration 
   assert.equal((src.match(/^window\.__ModuleLoader__\.load\(\{$/gm) || []).length, 1)
   assert.ok(src.includes("id: 'dsh-plugin-manager'"))
 })
-check('all 11 built-in feature clients are embedded in the single bundle', () => {
-  for (const id of ['agent-preset-manager','composer-history-recall','composer-provider-label','esc-rewind','model-alpha-sort','notify-hub','session-time-bucket','session-title-regenerate','sidebar-footer-stack','terminal-font','ai-quota-guard']) assert.ok(src.includes(JSON.stringify(id) + ': (require) => {'), id)
+check('all 10 built-in feature clients are embedded in the single bundle, without the removed quota guard', () => {
+  const ids = ['agent-preset-manager','composer-history-recall','composer-provider-label','esc-rewind','model-alpha-sort','notify-hub','session-time-bucket','session-title-regenerate','sidebar-footer-stack','terminal-font']
+  for (const id of ids) assert.ok(src.includes(JSON.stringify(id) + ': (require) => {'), id)
+  assert.equal(ids.length, 10)
+  assert.equal(src.includes(JSON.stringify('ai-quota-guard') + ': (require) => {'), false)
 })
 check('bundle materializes in the module-loader shim and apply registers settings section + private tab slot', async () => {
   const loaded = []; const window = { __DSH_TEST__: true, __ModuleLoader__: { load: (r) => loaded.push(r) } }

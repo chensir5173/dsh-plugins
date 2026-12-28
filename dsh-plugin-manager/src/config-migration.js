@@ -341,6 +341,11 @@ function readStateDoc(stateFile, fsImpl) {
   return { kind: 'parsed', doc, bytes }
 }
 
+// 0.6.0 retired this built-in feature. Existing profile state may still carry its
+// old switch until the next switch write; ignore only that known retired id.
+// Any other unknown id remains a hard migration error (fail closed).
+const RETIRED_FEATURE_SWITCH_IDS = new Set(['ai-quota-guard'])
+
 function normalizeSwitches(raw, defs) {
   const out = {}
   for (const def of defs) out[def.id] = raw[def.id] === true
@@ -358,8 +363,11 @@ function parseV2(doc, defs) {
   if (!isPlainObject(doc.switches)) throw new MigrationError('invalid-feature-state', 'feature state v2 switches must be an object')
   const known = new Set(defs.map((d) => d.id))
   for (const [id, value] of Object.entries(doc.switches)) {
-    if (!known.has(id)) throw new MigrationError('invalid-feature-state', 'feature state v2 contains an unknown feature: ' + id)
     if (typeof value !== 'boolean') throw new MigrationError('invalid-feature-state', 'feature switch must be a boolean: ' + id)
+    if (!known.has(id)) {
+      if (RETIRED_FEATURE_SWITCH_IDS.has(id)) continue
+      throw new MigrationError('invalid-feature-state', 'feature state v2 contains an unknown feature: ' + id)
+    }
   }
   return normalizeSwitches(doc.switches, defs)
 }

@@ -112,7 +112,7 @@ function makeLocale(log) {
  * __ensureLoaded. ctx.on records handlers (so tests can fire connection/reset);
  * remote.$on handlers are recorded too.
  */
-function makeCtx({ locale, remote, log, sessions }) {
+function makeCtx({ locale, remote, log, sessions, colonOnly = false }) {
   const registered = []
   const handlers = { on: [], remoteEvents: [], reset: [] }
   const ctx = {
@@ -120,6 +120,13 @@ function makeCtx({ locale, remote, log, sessions }) {
     log,
     get(name) {
       if (name === 'locale') return locale
+      if (colonOnly) {
+        // DSH 0.4: only colon-associated services exist. The legacy remote root
+        // and dotted keys must not rescue a missed injection.
+        if (name.startsWith('remote:')) return remote && remote[name.slice('remote:'.length)]
+        if (name === 'sessions') return sessions
+        return undefined
+      }
       if (name === 'remote') return remote
       if (name === 'remote.session') return remote && remote.session
       if (name === 'remote.settings') return remote && remote.settings
@@ -134,8 +141,9 @@ function makeCtx({ locale, remote, log, sessions }) {
       return () => {}
     },
     inject(names, fn) {
+      if (colonOnly && names.some((name) => name === 'remote' || name.startsWith('remote.'))) return
       const sub = { get: (n) => ctx.get(n), locale }
-      if (remote) sub.remote = remote
+      if (remote && !colonOnly) sub.remote = remote
       fn(sub)
     },
     slots: {
@@ -194,12 +202,12 @@ function requireStub(React, { withMenu = true } = {}) {
  * Boot one module, apply the plugin with the given remote handles, and return
  * everything needed to drive the registered component.
  */
-function boot({ language = 'zh-CN', remote, sessions, storage, withMenu = true } = {}) {
+function boot({ language = 'zh-CN', remote, sessions, storage, withMenu = true, colonOnly = false } = {}) {
   const { window, factories, document: fakeDocument, styles } = bootModule(language, storage)
   const { React, beginRender, freshInstance, isDirty } = makeReact()
   const log = { registered: [] }
   const locale = makeLocale(log)
-  const ctx = makeCtx({ locale, remote, log, sessions })
+  const ctx = makeCtx({ locale, remote, log, sessions, colonOnly })
   const factory = factories.get(PKG_ID)
   assert.ok(factory, `bundle did not register id "${PKG_ID}"`)
   const exports_ = factory(requireStub(React, { withMenu }))
@@ -434,6 +442,24 @@ test('0.3.0: display names load from remote.models.catalog(); legacy session.mod
   assert.equal(label.text, 'ARK', 'the 0.3.0 models controller supplied the display name')
   assert.match(label.tooltip, /ARK \(Coding Plan\)/)
   assert.equal(legacyCalls, 0, 'the removed session.modelCatalog() must not be used when remote.models.catalog() exists')
+})
+
+test('0.4: colon-only remote:models and remote:session are injected and used without dotted keys', async () => {
+  let colonCalls = 0
+  const env = boot({
+    colonOnly: true,
+    remote: {
+      models: { catalog: async () => { colonCalls += 1; return { ok: true, value: catalogOf() } } },
+      session: { selectModel: async () => ({ ok: true, value: {} }) },
+      settings: { describe: async () => ({ ok: true, value: { namespaces: [] } }) },
+    },
+  })
+  env.render(compProps('s1', projectionOf(SESS)))
+  await env.flush()
+  const label = labelOf(env.rerender(compProps('s1', projectionOf(SESS))))
+  assert.equal(label.text, 'ARK')
+  assert.match(label.tooltip, /ARK \(Coding Plan\)/)
+  assert.equal(colonCalls, 1, 'catalog came from remote:models, not a dotted fallback')
 })
 
 test('follows the profile default when the session never selected a model', async () => {

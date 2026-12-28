@@ -609,9 +609,20 @@ window.__ModuleLoader__.load({
 
     /** Wrap one embedded feature client so its settings calls hit manager state. */
     function __wrapFeatureContext(ctx, featureId) {
-      const rawGet = (name) => { try { return typeof ctx.get === 'function' ? ctx.get(name) : undefined } catch { return undefined } }
+      // 0.4 associated services use colons; older cores only know dots. Try the
+      // modern spelling first, then fall back for the declared older range.
+      const rawGet = (name) => {
+        const keys = name.indexOf('.') !== -1 ? [name.split('.').join(':'), name] : [name]
+        for (const key of keys) {
+          try {
+            const value = typeof ctx.get === 'function' ? ctx.get(key) : undefined
+            if (value !== undefined && value !== null) return value
+          } catch { /* absent in this core: next spelling */ }
+        }
+        return undefined
+      }
       const owns = (ns) => ns === undefined || ns === null || ns === featureId || ns === ('dsh-' + featureId)
-      const realSettings = () => { const r = rawGet('remote.settings'); return r && typeof r === 'object' ? r : null }
+      const realSettings = () => { const r = rawGet('remote:settings'); return r && typeof r === 'object' ? r : null }
       const getEnvelope = async () => {
         try { const res = await fetch(API + '/feature-settings?id=' + encodeURIComponent(featureId)); return await res.json() } catch (e) { return { ok: false, error: { code: 'network', message: (e && e.message) || String(e) } } }
       }
@@ -680,7 +691,7 @@ window.__ModuleLoader__.load({
       }
       const wrapCtx = (c) => new Proxy(c, {
         get(target, prop) {
-          if (prop === 'get') return (name) => { if (name === 'remote.settings' || name === 'settings') return settingsProxy; if (name === 'remote') return wrapRemote(rawGet('remote')); return rawGet(name) }
+          if (prop === 'get') return (name) => { if (name === 'remote:settings' || name === 'remote.settings' || name === 'settings') return settingsProxy; if (name === 'remote') return wrapRemote(rawGet('remote')); return rawGet(name) }
           if (prop === 'remote') return wrapRemote(rawGet('remote'))
           if (prop === 'inject') return (names, cb) => target.inject(names, (sub) => cb(wrapCtx(sub)))
           const v = Reflect.get(target, prop, target)

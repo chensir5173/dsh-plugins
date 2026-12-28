@@ -463,9 +463,33 @@ test('planTreeOrder ignores foreign children (regression: infinite re-append loo
   assert.deepEqual(missing.foreign, [])
 })
 
+test('0.4: folded preference loads from a colon-only remote:settings service', async () => {
+  hooks.reset()
+  storage.delete(hooks.STORE_KEY)
+  let describes = 0
+  const controller = {
+    async describe() {
+      describes += 1
+      return { ok: true, value: { namespaces: [{ ns: 'session-time-bucket', value: { folded: ['older'] }, revision: 'r1' }] } }
+    },
+  }
+  hooks.bindScope({
+    get(name) {
+      if (name === 'remote:settings') return controller
+      if (name === 'remote.settings') throw new Error('dotted service should not be requested')
+      return undefined
+    },
+  })
+  const loaded = await hooks.loadFoldedPreference()
+  assert.equal(loaded, true)
+  assert.equal(describes, 1)
+  assert.deepEqual(hooks.getFolded(), ['older'])
+  assert.equal(hooks.getRevision(), 'r1')
+})
+
 let failed = 0
 for (const [name, fn] of tests) {
-  try { fn(); console.log('ok  -', name) }
+  try { await fn(); console.log('ok  -', name) }
   catch (error) { failed += 1; console.error('FAIL-', name); console.error(error) }
 }
 console.log(`\n${tests.length - failed}/${tests.length} assertions passed`)

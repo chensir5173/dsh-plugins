@@ -323,16 +323,19 @@ window.__ModuleLoader__.load({
      */
     function readRemoteSettings(scope) {
       if (!scope) return null
-      try {
-        if (typeof scope.get === 'function') {
-          const viaGet = scope.get('remote.settings')
-          if (viaGet) return viaGet
-        }
-      } catch { /* 未挂载的名字：下一个候选 */ }
-      try {
-        const viaKey = scope['remote.settings']
-        if (viaKey) return viaKey
-      } catch { /* guarded */ }
+      // DSH 0.4+ 冒号键优先；0.2/0.3 只认识点分键。
+      for (const name of ['remote:settings', 'remote.settings']) {
+        try {
+          if (typeof scope.get === 'function') {
+            const viaGet = scope.get(name)
+            if (viaGet) return viaGet
+          }
+        } catch { /* 未挂载的名字：下一个候选 */ }
+        try {
+          const viaKey = scope[name]
+          if (viaKey) return viaKey
+        } catch { /* guarded */ }
+      }
       let remote = null
       try { if (typeof scope.get === 'function') remote = scope.get('remote') || null } catch { /* 未注入 */ }
       if (!remote) { try { remote = scope.remote || null } catch { /* guarded */ } }

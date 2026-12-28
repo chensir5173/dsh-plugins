@@ -2913,6 +2913,44 @@ test('regression: applying with a guard-shaped ctx binds settings and toggles', 
   assert.equal(internals()._module.deleteModeOn(), true)
 })
 
+test('0.4: a guard exposing only remote:settings binds settings and enables delete mode', async () => {
+  const services = makeServices()
+  const settingsService = services.settings
+  const factory = factories.get(PKG_ID)
+  const base = makeCtx(services)
+  const injectCalls = []
+  const allowedBase = new Set(['slots', 'locale', 'commandUi', 'sessions', 'workspaces', 'conversation', 'uiConversation'])
+  const ctx = Object.assign({}, base, {
+    get: (name) => {
+      if (allowedBase.has(name)) return base.get(name)
+      throw new Error('cannot get property "' + name + '" without inject')
+    },
+    inject: (names, cb) => {
+      injectCalls.push(names.slice())
+      if (names.length === 1 && names[0] === 'remote:settings') {
+        const sub = {
+          get: (name) => {
+            if (name === 'remote:settings') return settingsService
+            throw new Error('cannot get property "' + name + '" without inject')
+          },
+          get remote() { throw new Error('cannot get property "remote" without inject') },
+        }
+        cb(sub)
+        return () => {}
+      }
+      if (names.some((name) => name === 'remote' || name.startsWith('remote.'))) return () => {}
+      return base.inject(names, cb)
+    },
+  })
+  factory(requireStub).apply(ctx)
+  assert.equal(base.registered.length, 2, 'overlay + header registered on a colon-only guard ctx')
+  assert.equal(injectCalls.filter((names) => names[0] === 'remote:settings').length, 1, 'only the 0.4 spelling resolves')
+  assert.equal(internals()._module.getSettings(), settingsService, 'controller bound through remote:settings')
+  const result = await internals()._module.setDeleteMode(true)
+  assert.equal(result.ok, true, 'write succeeds with no dotted or root remote service')
+  assert.equal(internals()._module.deleteModeOn(), true)
+})
+
 // --- run ---------------------------------------------------------------------
 
 let failed = 0

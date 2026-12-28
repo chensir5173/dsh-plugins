@@ -682,15 +682,22 @@ function makeRemoteRoot() {
 }
 
 /** Fake client ctx: services resolved through get(), slots captured. */
-function makeClientCtx({ remoteCommands, sessions, locale, settings, models }) {
+function makeClientCtx({ remoteCommands, sessions, locale, settings, models, colonOnly = false }) {
   const registered = []
   const services = {
     remote: makeRemoteRoot(),
-    'remote.commands': remoteCommands,
-    'remote.settings': settings,
-    'remote.models': models,
     sessions,
     locale,
+  }
+  if (colonOnly) {
+    // DSH 0.4: only colon-associated services are reachable.
+    services['remote:commands'] = remoteCommands
+    services['remote:settings'] = settings
+    services['remote:models'] = models
+  } else {
+    services['remote.commands'] = remoteCommands
+    services['remote.settings'] = settings
+    services['remote.models'] = models
   }
   return {
     registered,
@@ -698,6 +705,7 @@ function makeClientCtx({ remoteCommands, sessions, locale, settings, models }) {
     effect: (fn) => fn(),
     on: () => {},
     inject: (names, fn) => {
+      if (colonOnly && names.some((name) => name === 'remote' || name.startsWith('remote.'))) return
       fn({
         get: (n) => services[n],
         effect: (fn2) => fn2(),
@@ -711,7 +719,7 @@ function makeClientCtx({ remoteCommands, sessions, locale, settings, models }) {
   }
 }
 
-function bootClient({ remoteCommands, sessions, locale, settings, models }) {
+function bootClient({ remoteCommands, sessions, locale, settings, models, colonOnly = false }) {
   const factory = factories.get(PKG_ID)
   assert.ok(factory, `client bundle did not register id "${PKG_ID}"`)
   // Module-level service handles persist across boots in the same bundle
@@ -726,7 +734,7 @@ function bootClient({ remoteCommands, sessions, locale, settings, models }) {
   viewport.setAttribute('role', 'presentation')
   menu.appendChild(viewport)
   globalThis.document.viewport = viewport
-  const ctx = makeClientCtx({ remoteCommands, sessions, locale, settings, models })
+  const ctx = makeClientCtx({ remoteCommands, sessions, locale, settings, models, colonOnly })
   const exports = factory(requireStub)
   exports.apply(ctx)
   return { ctx, hooks: globalThis.window.__sessionTitleRegenTest }
@@ -987,6 +995,27 @@ test('client: executeRegenerate resolves a successful command result despite thr
   assert.deepEqual(result, { ok: true, title: '新标题' })
   assert.equal(executeCalls.length, 1)
   assert.equal(executeCalls[0].sessionId, 'sess-9')
+  assert.equal(executeCalls[0].line, '/regenerate-title')
+  assert.deepEqual(executeCalls[0].images, [])
+})
+
+test('0.4: colon-only controllers execute regeneration and supply models/settings', async () => {
+  const executeCalls = []
+  const remoteCommands = {
+    execute: async (sessionId, line, images) => {
+      executeCalls.push({ sessionId, line, images })
+      return { ok: true, value: { commandId: 'c-colon', result: { kind: 'success', text: '新标题' } } }
+    },
+  }
+  const models = { catalog: async () => ({ ok: true, value: { groups: [] } }) }
+  const settings = { describe: async () => ({ ok: true, value: { namespaces: [] } }) }
+  const { hooks } = bootClient({ remoteCommands, sessions: {}, locale: undefined, settings, models, colonOnly: true })
+  assert.equal(hooks.readRemoteModels({ get: (name) => (name === 'remote:models' ? models : undefined) }), models)
+  assert.equal(hooks.readRemoteSettings({ get: (name) => (name === 'remote:settings' ? settings : undefined) }), settings)
+  const result = await hooks.executeRegenerate('sess-colon')
+  assert.deepEqual(result, { ok: true, title: '新标题' })
+  assert.equal(executeCalls.length, 1)
+  assert.equal(executeCalls[0].sessionId, 'sess-colon')
   assert.equal(executeCalls[0].line, '/regenerate-title')
   assert.deepEqual(executeCalls[0].images, [])
 })

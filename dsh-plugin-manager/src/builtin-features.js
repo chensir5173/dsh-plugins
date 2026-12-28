@@ -26,7 +26,6 @@ export const FEATURE_DEFS = [
   { id: 'session-title-regenerate', dir: 'dsh-session-title-regenerate', label: '标题重生成', description: '用当前模型摘要会话并重新生成标题。' },
   { id: 'sidebar-footer-stack', dir: 'dsh-sidebar-footer-stack', label: '侧栏底栏竖排', description: '把侧栏左下角的多个插件入口改为竖向堆叠。' },
   { id: 'terminal-font', dir: 'dsh-terminal-font', label: '终端字体', description: '给侧边栏终端字体栈接入本机已安装的 Nerd Font。' },
-  { id: 'ai-quota-guard', dir: 'dsh-ai-quota-guard', label: '月度额度守护', description: '月度 AI 额度预算提醒：读取本机授权的额度来源并在阈值/异常时提醒，仅提醒、不拦截请求、不改模型。默认关闭。', liveSettingFields: Object.freeze(['sessionPanelMode']) },
 ]
 
 const STATE_VERSION = 2
@@ -155,7 +154,7 @@ function normalizeConfig(mod, raw) {
 
 // Cordis 4.2.1 validates a plugin apply() return value as a lifecycle effect.
 // Older feature applies sometimes returned an ordinary operation/diagnostic
-// object (for example the quota guard or the preset manager's describe API).
+// object (for example the preset manager's describe API).
 // Keep a real disposer and adapt ordinary objects into a callable effect while
 // retaining their properties (so diagnostics-only returns such as describe()
 // remain observable by existing callers). Primitive results are ignored.
@@ -173,7 +172,7 @@ function normalizeFeatureEffect(result) {
 
 /**
  * Wrap a feature module so its apply() receives a third host-context argument:
- * { store, profileDir, featureId, ctx, network? }. The feature config (second
+ * { store, profileDir, featureId, ctx }. The feature config (second
  * argument) is never mixed with host dependencies. The return value is adapted
  * to Cordis's effect contract so legacy operation results cannot fail a mount.
  */
@@ -197,32 +196,6 @@ async function disposeFiber(id, fiber) {
   }
 }
 
-/**
- * Optional controlled-network provider for the quota feature.
- *
- * The installed DSH host exposes no official trusted-network service. An
- * operator-controlled provider plugin may expose a Cordis service named
- * "quotaNetwork" with the documented contract:
- *   { trustedNetwork(): boolean, fetchImpl?(url, init),
- *     transport?: { get(request) }, onTrustedChange?(listener) }
- * Only a structurally valid service is forwarded as host.network. A missing
- * or malformed service is never replaced by globalThis.fetch, environment
- * variables, private-address inference or a static "trusted" flag — the guard
- * then starts safely sleeping.
- */
-function controlledQuotaNetwork(ctx) {
-  if (!ctx || typeof ctx.get !== 'function') return null
-  let net = null
-  try { net = ctx.get('quotaNetwork') } catch { return null }
-  if (net === null || typeof net !== 'object' || Array.isArray(net)) return null
-  if (typeof net.trustedNetwork !== 'function') return null
-  const hasFetch = typeof net.fetchImpl === 'function'
-  const hasTransport = net.transport !== null && typeof net.transport === 'object' && typeof net.transport.get === 'function'
-  if (!hasFetch && !hasTransport) return null
-  if (net.onTrustedChange !== undefined && typeof net.onTrustedChange !== 'function') return null
-  return net
-}
-
 async function mountOne(id) {
   const def = defs.get(id)
   if (!def) return false
@@ -243,10 +216,6 @@ async function mountOne(id) {
     }
     const cfg = normalizeConfig(mod, stored)
     const hostContext = { store: state.store, profileDir: state.profileDir, featureId: id, ctx: state.ctx }
-    if (id === 'ai-quota-guard') {
-      const network = controlledQuotaNetwork(state.ctx)
-      if (network) hostContext.network = network
-    }
     const wrapped = wrapFeatureModule(mod, hostContext)
     const plugin = { ...wrapped, name: def.dir }
     fiber = state.ctx.plugin(plugin, cfg)
@@ -504,21 +473,6 @@ function envelopeFromDescribe(def, described) {
   }
 }
 
-// 显示偏好由功能在每次 getState/渲染时从 store 实时读取，改变它不需要
-// 重建功能实例。只允许整体数据中除此字段外完全一致时走原地生效；比较的是
-// 合并默认值后的有效设置，避免首次写入时 pruneStored 清理默认值被误判为
-// 运行时配置变化。这里只应列出不含凭据、且不会改变后台任务的显示字段。
-function onlyLiveSettingFieldsChanged(def, beforeEffective, afterEffective) {
-  const fields = def && def.liveSettingFields
-  if (!Array.isArray(fields) || fields.length === 0 || !isPlainObject(beforeEffective) || !isPlainObject(afterEffective)) return false
-  const omit = (settings) => {
-    const copy = { ...settings }
-    for (const key of fields) delete copy[key]
-    return copy
-  }
-  return deepEqual(omit(beforeEffective), omit(afterEffective))
-}
-
 function blockedOrUnavailable() {
   if (state.migrationError) return { ok: false, error: migrationBlockedError() }
   if (!state.store) return { ok: false, error: { code: 'store-unavailable', message: 'configuration store is unavailable' } }
@@ -580,9 +534,6 @@ export async function mutateFeatureSettings(id, action, payload, options = {}) {
     enqueued = enqueue(async () => {
       requireNotBlocked()
       const store = state.store
-      // read() 保留原始存储供变更比较；describe().settings 是补全默认值并
-      // 脱敏后的有效视图，仅用于判断这次变更是否只涉及实时显示偏好。
-      const beforeEffective = store.describe(id).settings
       let res
       if (action === 'update') {
         res = await store.update(id, payload, { expectedRevision: opts.expectedRevision })
@@ -625,9 +576,6 @@ export async function mutateFeatureSettings(id, action, payload, options = {}) {
         overriddenKeys: res.overriddenKeys,
         refreshRequired: res.refreshRequired === true,
       }
-      const liveOnly = res.changed === true && onlyLiveSettingFieldsChanged(def, beforeEffective, res.settings)
-      // 实时显示偏好不需要刷新界面或重建功能；其余变更保持原有语义。
-      described.refreshRequired = res.refreshRequired === true && !liveOnly
       const value = {
         ...envelopeFromDescribe(def, described),
         changed: res.changed === true,
@@ -638,7 +586,7 @@ export async function mutateFeatureSettings(id, action, payload, options = {}) {
       if (Array.isArray(res.importedFields)) value.importedFields = res.importedFields
       if (Array.isArray(res.skippedFields)) value.skippedFields = res.skippedFields
 
-      if (res.changed === true && !liveOnly && state.enabled[id] === true) {
+      if (res.changed === true && state.enabled[id] === true) {
         // Rebuild the affected feature so new settings take effect immediately.
         await unmountOne(id)
         delete state.errors[id]

@@ -25,19 +25,7 @@ export const FEATURE_IDS = Object.freeze([
   'session-title-regenerate',
   'sidebar-footer-stack',
   'terminal-font',
-  'ai-quota-guard',
 ])
-
-/** 资源白名单：仅这些功能可拥有列出的具名资源目录。 */
-export const RESOURCE_WHITELIST = Object.freeze({
-  'ai-quota-guard': Object.freeze(['sources', 'calendars']),
-})
-
-/** 资源枚举限制（单文件字节数、每次枚举最多返回的 JSON 文件数）。 */
-export const RESOURCE_LIMITS = Object.freeze({
-  sources: Object.freeze({ maxFiles: 64, maxBytes: 128 * 1024 }),
-  calendars: Object.freeze({ maxFiles: 32, maxBytes: 256 * 1024 }),
-})
 
 export class ConfigSchemaError extends Error {
   constructor(code, message, field) {
@@ -279,19 +267,6 @@ export const DEFAULT_FEATURE_SCHEMAS = Object.freeze({
       cjkFont: str('Sarasa Term SC Nerd', { maxLength: 512 }),
       monoSizeAdjust: num(88.6781, 10, 400),
       cjkSizeAdjust: num(109.9609, 10, 400),
-    }),
-  }),
-  'ai-quota-guard': Object.freeze({
-    fields: Object.freeze({
-      monthlyBudgetCents: int(500000, 0, 1e12),
-      dailyGuaranteeCents: int(2000, 0, 1e12),
-      yellowBufferCents: int(10000, 0, 1e12),
-      personalLimitCents: { type: 'number', integer: true, min: 0, max: 1e12, nullable: true, default: null },
-      guaranteeModels: arr([], { type: 'string', minLength: 1, maxLength: 128 }, { maxItems: 32, uniqueItems: true }),
-      showSidebar: bool(true),
-      sessionPanelMode: { type: 'string', enum: ['compact', 'detailed', 'hidden'], default: 'compact' },
-      showComposer: bool(true),
-      alertsEnabled: bool(true),
     }),
   }),
 })

@@ -1,6 +1,6 @@
 {
   "name": "dsh-composer-provider-label",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Show the provider behind the composer's current model (office · DeepSeek-V4-Flash), so routes that share one model name — ark, acme, bai, openrouter — stay distinguishable. Client plugin registered into the empty conversation.input.right slot; the node half only declares an optional settings namespace (dsh-composer-provider-label.providerAliases) so aliases can be edited in the settings page or settings.yaml, and degrades to the built-in map when that dependency is unavailable.",
   "type": "module",
   "license": "MIT",
@@ -22,7 +22,7 @@
   ],
   "engines": {
     "node": ">=20",
-    "dsh": "^0.2.0-rc.1 || ^0.3.0-rc.2"
+    "dsh": ">=0.2.0-rc.1"
   },
   "main": "src/index.js",
   "exports": {
@@ -36,6 +36,6 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-api-session-controller": "^0.2.0-rc.1 || ^0.3.0-rc.2"
+    "@deepseek-ai/dsh-api-session-controller": ">=0.2.0-rc.1"
   }
 }

@@ -1514,6 +1514,37 @@ await test('management page: sensitive settings are shown only as redacted value
   ui.unmount()
 })
 
+await test('template: 0.4 colon-only remote:settings backs the dotted proxy and forwards foreign namespaces verbatim', async () => {
+  const forwarded = []
+  const real = {
+    async update(...args) { forwarded.push(args); return { ok: true, value: { revision: 'foreign-rev' } } },
+    async replace(...args) { forwarded.push(args); return { ok: true, value: {} } },
+    async reset(...args) { forwarded.push(args); return { ok: true, value: {} } },
+  }
+  const requests = []
+  const rawCtx = {
+    get(name) {
+      requests.push(name)
+      if (name === 'remote:settings') return real
+      if (name === 'remote.settings') throw new Error('dotted key absent in 0.4')
+      return undefined
+    },
+    effect(fn) { return typeof fn === 'function' ? fn() : undefined },
+    on() { return () => {} },
+  }
+  const wrapped = hooks.__wrapFeatureContext(rawCtx, 'notify-hub')
+  const proxy = wrapped.get('remote.settings')
+  assert.equal(typeof proxy.update, 'function')
+  assert.equal(typeof wrapped.get('remote:settings').update, 'function')
+  const result = await proxy.update('some-foreign-ns', { x: 1 }, 'rev-old')
+  assert.equal(result.ok, true)
+  assert.equal(forwarded.length, 1, 'foreign namespace reaches the real settings controller, not the manager bridge')
+  assert.equal(forwarded[0][0], 'some-foreign-ns')
+  assert.deepEqual(forwarded[0][1], { x: 1 })
+  assert.equal(forwarded[0][2], 'rev-old')
+  assert.ok(requests.includes('remote:settings'), 'raw lookup uses the 0.4 spelling')
+})
+
 // ------------------------------------------------------------------ summary
 console.log('\n' + passed + ' A07 client checks passed')
 if (failures.length) {
